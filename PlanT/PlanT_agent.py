@@ -65,13 +65,22 @@ class PlanTAgent(DataAgent):
         print(f'Loading model from {LOAD_CKPT_PATH}')
 
         if Path(LOAD_CKPT_PATH).suffix == '.ckpt':
-            self.net = LitHFLM.load_from_checkpoint(LOAD_CKPT_PATH, map_location=self.device)
+            if self.cfg_net["model"].get("name") == "PlanTFlow":
+                from flow_model import LitPlanTFlow
+                self.net = LitPlanTFlow.load_from_checkpoint(LOAD_CKPT_PATH, map_location=self.device)
+            else:
+                self.net = LitHFLM.load_from_checkpoint(LOAD_CKPT_PATH, map_location=self.device)
         else:
             raise Exception(f'Unknown model type: {Path(LOAD_CKPT_PATH).suffix}')
         self.net.eval()
 
         self.cleared_stop_sign = False
         self.moving_walkers = set()
+        deadband = os.environ.get("STOP_DEADBAND")  # e.g. "0.9,1.0"; unset = original creep heuristic
+        self.stop_deadband = tuple(map(float, deadband.split(","))) if deadband else None
+        self.deadband_stopped = False
+        from flow_model import StopGate
+        self.stop_gate = StopGate()  # used only if the checkpoint has a stop head
 
         self.lat_pid = LateralPIDController(self.config)
         self.lon_pid = LongitudinalLinearRegressionController(self.config)
@@ -180,9 +189,20 @@ class PlanTAgent(DataAgent):
         _, _, _, next_light_dist, next_traffic_light, next_stop_dist, next_stop_sign, speed_limit = self._waypoint_planner.run_step(tick_data["gps"])
         waypoint_route = self._waypoint_planner.original_route_points[self._waypoint_planner.route_index:][self.config.tf_first_checkpoint_distance:][::self.config.points_per_meter]
         self.waypoint_route = waypoint_route[:20, :2]
+        if 0 < len(self.waypoint_route) < 20:  # last 20 m of a route: extend straight on (1 m steps), the net needs 20
+            last = self.waypoint_route[-1]
+            d = last - self.waypoint_route[-2] if len(self.waypoint_route) > 1 else np.array([1.0, 0.0])
+            d = d / max(np.linalg.norm(d), 1e-6)
+            extra = last + d * np.arange(1, 21 - len(self.waypoint_route))[:, None]
+            self.waypoint_route = np.concatenate([self.waypoint_route, extra])
         self._waypoint_planner.save()
 
-        tick_data["speed_limit"] = self.speed_cats[round(speed_limit*3.6)]
+        speed_limit = self.apply_speed_limit_mode(speed_limit)  # SPEED_LIMIT_MODE=map|true|random, same as the expert
+        if self.cfg_net["model"]["training"].get("speed_limit_continuous", False):
+            tick_data["speed_limit"] = float(speed_limit)  # m/s
+        else:  # category models only know 50/80/100/120 -> bucket upward like compute_speed_limits.py
+            kmh = round(speed_limit*3.6)
+            tick_data["speed_limit"] = self.speed_cats[min([c for c in self.speed_cats if c >= kmh] or [120])]
 
         tick_data["route"] = np.array([t_u.inverse_conversion_2d(p, tick_data['gps'], tick_data["yaw"]) for i, p in enumerate(self.waypoint_route)])
 
@@ -293,7 +313,9 @@ class PlanTAgent(DataAgent):
 
         input_batch["y_objs"] = None
 
-        (pred_path, pred_wps, pred_speed) = self.net(input_batch)[2]
+        net_out = self.net(input_batch)
+        (pred_path, pred_wps, pred_speed) = net_out[2]
+        p_stop = float(net_out[3]["p_stop"]) if isinstance(net_out[3], dict) else None  # PlanT-Flow stop head
 
         if pred_path is not None:
             pred_path = pred_path.detach().squeeze().cpu().numpy()
@@ -309,10 +331,27 @@ class PlanTAgent(DataAgent):
         else:
             desired_speed = np.linalg.norm((pred_wps[2] - pred_wps[3])) * 4.0 # Using 3rd and 4th waypoint for speed
 
-            # Creep heuristic
-            mean_speed = np.linalg.norm(pred_wps[:-1] - pred_wps[1:], axis=-1).mean() * 4.0
-            if gt_velocity < 0.01:
-                desired_speed = min(mean_speed, 0.1)
+            if p_stop is not None:
+                # learned stop/go flag: StopGate hysteresis + min dwell, so it can't flicker. "go" with a tiny
+                # predicted motion (the trajectory's ~0.65 m stop bias) starts decisively instead of inching.
+                if self.stop_gate(p_stop):
+                    desired_speed = 0.0
+                elif gt_velocity < 0.5:
+                    desired_speed = max(desired_speed, 1.0)
+            elif self.stop_deadband is not None:
+                # STOP_DEADBAND="stop,go" [m of predicted 2 s displacement]: the flow model predicts ~0.65 m when the
+                # expert stays (vs >1 m for most starts), which the original creep heuristic turns into inching.
+                # Full stop below `stop`; once stopped, move again only above `go` (hysteresis, no stop-go flicker).
+                stop_th, go_th = self.stop_deadband
+                disp = np.linalg.norm(pred_wps[-1])
+                self.deadband_stopped = disp < (go_th if self.deadband_stopped else stop_th)
+                if self.deadband_stopped:
+                    desired_speed = 0.0
+            else:
+                # Creep heuristic
+                mean_speed = np.linalg.norm(pred_wps[:-1] - pred_wps[1:], axis=-1).mean() * 4.0
+                if gt_velocity < 0.01:
+                    desired_speed = min(mean_speed, 0.1)
 
         throttle, brake = self.lon_pid.get_throttle_and_brake(desired_speed < 0.05, desired_speed, gt_velocity)
 
@@ -336,7 +375,8 @@ class PlanTAgent(DataAgent):
         control.throttle = float(throttle)
         control.brake = float(brake)
 
-        viz_trigger = self.step % 5 == 0 and self.visualize_plant
+        viz_every = int(os.environ.get("PLANT_VIZ_EVERY", 20))  # image every N sim steps (20 Hz); 2 -> 10 fps video
+        viz_trigger = self.step % min(5, viz_every) == 0 and self.visualize_plant
         if viz_trigger and self.step > 2:
             for x in input_batch:
                 if input_batch[x] is None:
@@ -368,7 +408,7 @@ class PlanTAgent(DataAgent):
                 line = re.sub(r'(\d+\.\d{3})\d*', r'\1', line)
                 f.write(line)
 
-            if self.use_rgb and self.step % 20 == 0:
+            if self.use_rgb and self.step % viz_every == 0:
                 img = viz_batch(input_batch, rgb=input_data["rgb"], range_front=self.input_range*self.input_range_factor_front, range_sides=self.input_range)#, control_history=self.control_history) #, input_ego=self.cfg_agent.model.training.input_ego)
                 cv2.imwrite(f"{self.img_path}/{GameTime.get_frame()}.jpg", img)
 

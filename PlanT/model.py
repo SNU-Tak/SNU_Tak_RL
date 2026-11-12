@@ -10,6 +10,7 @@ from transformers import (
 
 import timm
 
+SPEED_LIMIT_SCALE = 120 / 3.6  # m/s, normalizes speed limit input to ~[0, 1]
 logger = logging.getLogger(__name__)
 
 class HFLM(nn.Module):
@@ -85,7 +86,9 @@ class HFLM(nn.Module):
 
         self.route_emb = nn.Linear(20*2, self.n_embd)
 
-        self.speed_emb = nn.Embedding(4, self.n_embd)
+        # continuous: raw speed limit (m/s) -> Linear; else category index of PlanTVariables.speed_cats (original PlanT 2.0)
+        self.speed_limit_continuous = self.config_all.model.training.get("speed_limit_continuous", False)
+        self.speed_emb = nn.Linear(1, self.n_embd) if self.speed_limit_continuous else nn.Embedding(4, self.n_embd)
 
         self.input_ego_speed = self.config_all.model.training.get("input_ego_speed", False)
         if self.input_ego_speed:
@@ -199,7 +202,8 @@ class HFLM(nn.Module):
         return optimizer
 
 
-    def forward(self, batch):
+    def encode(self, batch):
+        """Tokens -> transformer. Returns (hidden states, attention maps, #non-object tokens at front)."""
         batch_idxs = batch["idxs"]
         x_batch_objs = batch["x_objs"]
         route_batch = batch["route_original"]
@@ -217,6 +221,8 @@ class HFLM(nn.Module):
         embedding = torch.cat((route_tok, embedding), dim=1) # Add route to front
 
         # Add speed
+        if self.speed_limit_continuous:
+            speed_limit_batch = speed_limit_batch.float()[:, None] / SPEED_LIMIT_SCALE
         speed_tok = self.speed_emb(speed_limit_batch)[:, None]
         embedding = torch.cat((speed_tok, embedding), dim=1) # Add speed limit to front
 
@@ -246,9 +252,11 @@ class HFLM(nn.Module):
 
         # Transformer Encoder; use embedding for hugging face model and get output states and attention map
         output = self.model(**{"inputs_embeds": embedding}, output_attentions=True)
-        x, attn_map = output.last_hidden_state, output.attentions
+        return output.last_hidden_state, output.attentions, remove_idxs
 
-        # Object Forecasting
+    def forecast(self, batch, x, remove_idxs):
+        """Auxiliary object-forecasting head on the object tokens."""
+        batch_idxs = batch["idxs"]
         if batch["y_objs"] is not None:
             targets = batch["y_objs"][batch_idxs]
             targets = [targets[..., i].flatten() for i in range(self.fc_attributes)] # Tensor to list of tensors
@@ -261,6 +269,11 @@ class HFLM(nn.Module):
         else:
             targets = None
             logits = None
+        return logits, targets
+
+    def forward(self, batch):
+        x, attn_map, remove_idxs = self.encode(batch)
+        logits, targets = self.forecast(batch, x, remove_idxs)
 
         # Planning
         pred_path = None

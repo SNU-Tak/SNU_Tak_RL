@@ -1,0 +1,27 @@
+# git에 없는 파일 (Google Drive)
+
+`tools/pack_drive_assets.sh`로 만든 tar 파일입니다. 저장소 루트에서 풀면 원래 경로(`datasets/...`, `runs/...`)에 그대로 들어갑니다.
+
+```bash
+cd plant2                      # 저장소 루트
+sha256sum -c SHA256SUMS        # 받은 tar와 같은 폴더에 아래 SHA256SUMS 내용을 저장한 경우
+tar -xf plant2_sim_v3.tar && tar -xf plant2_init.tar && tar -xf plant2_sim_v3_ckpt.tar
+```
+
+| 파일 | 크기 | 풀리는 경로 | 내용 | 필요한 단계 | Drive 링크 |
+|---|---|---|---|---|---|
+| `plant2_sim_v3.tar` | 566 MB | `datasets/sim_v3/` | minisim 시나리오 창 (CARLA 로그 15 s / 10 Hz, 계획기 경로) | BC, RL, 평가 | TODO |
+| `plant2_init.tar` | 437 MB | `runs/PlanTFlow_s1_1016_1354/last.ckpt` | PlanT-Flow v2 (BC 인코더 초기값) | BC | TODO |
+| `plant2_sim_v3_ckpt.tar` | 준비 중 | `runs/sim_v3/{bc,rl,rl8,videos}` | BC 6만 스텝, 라운드 7 RL 900, 라운드 8 RL, 로그, 영상 | RL, 평가, 시각화 | TODO |
+
+SHA256SUMS:
+```
+e7a8dc298f168e34518cff28b14d856e950747d0cb8461b750acb3c7e7d8c028  plant2_sim_v3.tar
+f5b91a68e9965d935b14532c75bf005a7d771fe9aa489687e4b24a661d7a048b  plant2_init.tar
+```
+
+## Drive에 올리지 않는 것 (공개 원본에서 받기)
+- PlanT 2.0 학습 데이터 (15 GB, `sim_v3`를 다시 만들 때만 필요):
+  https://huggingface.co/datasets/SimonGer/PlanT2_Dataset → `datasets/PlanT_2_dataset/`에 압축 해제.
+- PlanT 2.0 공개 모델: https://huggingface.co/SimonGer/PlanT2 (원본 README 참고. 우리 학습에는 쓰지 않음).
+- CARLA 0.9.15 (`carla/`, 36 GB): CARLA 평가와 데이터 수집에만 필요합니다. 학습에는 필요 없습니다.

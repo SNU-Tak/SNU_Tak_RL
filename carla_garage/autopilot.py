@@ -56,6 +56,12 @@ class AutoPilot(autonomous_agent_local.AutonomousAgent):
     self.route_index = route_index
 
     self.datagen = int(os.environ.get("DATAGEN", 0)) == 1
+    # Speed limit the expert follows (and that is saved as model input):
+    #   map    = precomputed map, bucketed to 50/80/100/120 (original PlanT 2.0 data)
+    #   true   = the vehicle's current sign limit (30/40/60/90... kept as is)
+    #   random = new random limit every 150-300 m (30% of segments: true limit) -> model must follow its input
+    self.speed_limit_mode = os.environ.get("SPEED_LIMIT_MODE", "map")
+    self._random_speed_limit, self._random_speed_limit_until = None, -1.0
 
     self.config = GlobalConfig()
 
@@ -341,6 +347,7 @@ class AutoPilot(autonomous_agent_local.AutonomousAgent):
     # Waypoint planning and route generation
     route_np, route_wp, _, distance_to_next_traffic_light, next_traffic_light, distance_to_next_stop_sign,\
                                     next_stop_sign, speed_limit = self._waypoint_planner.run_step(ego_position)
+    speed_limit = self.apply_speed_limit_mode(speed_limit)
 
     # Extract relevant route information
     self.remaining_route = route_np[self.config.tf_first_checkpoint_distance:][::self.config.points_per_meter]
@@ -434,6 +441,21 @@ class AutoPilot(autonomous_agent_local.AutonomousAgent):
                              speed_limit, tick_data, speed_reduced_by_obj)
 
     return control, driving_data
+
+  def apply_speed_limit_mode(self, map_speed_limit):
+    """Replaces the precomputed (bucketed) speed limit according to SPEED_LIMIT_MODE. In m/s."""
+    if self.speed_limit_mode == "map":
+      return map_speed_limit
+    true_limit = self._vehicle.get_speed_limit() / 3.6
+    if self.speed_limit_mode == "true":
+      return true_limit
+    # random: piecewise constant along the driven route
+    driven = self._waypoint_planner.route_index / self.config.points_per_meter
+    if driven >= self._random_speed_limit_until:
+      self._random_speed_limit_until = driven + np.random.uniform(150.0, 300.0)
+      self._random_speed_limit = None if np.random.rand() < 0.3 else \
+          np.random.choice([20, 30, 40, 50, 60, 70, 80, 90, 100, 120]) / 3.6
+    return true_limit if self._random_speed_limit is None else self._random_speed_limit
 
   def _manage_route_obstacle_scenarios(self, target_speed, ego_speed, route_waypoints, list_vehicles, route_points):
     """
@@ -2021,7 +2043,7 @@ class AutoPilot(autonomous_agent_local.AutonomousAgent):
     angle_radians = -math.atan2(-aim_y, aim_x)
 
     # Convert the angle from radians to degrees
-    angle_degrees = np.float_(math.degrees(angle_radians))
+    angle_degrees = np.float64(math.degrees(angle_radians))
 
     return angle_degrees
 

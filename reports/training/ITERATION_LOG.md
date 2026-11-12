@@ -1,0 +1,140 @@
+# sim_v1 teacher RL: iteration log
+
+Each round: train -> analyse the log -> change one or two things -> continue. Evaluation: validation routes,
+512 windows where the expert drives, deterministic policy, projection on; "replay" = logged agents, "reactive" =
+every moving vehicle is an IDM agent. Reference: expert replay 0.952 score / 2.0 % at-fault; BC 60k 0.799 / 7.2 %.
+
+## Round 1: `rl` (started 2026-11-10)
+- Init: BC 60k (`bc/last.pt`). PlanT encoder frozen (0.92 M actor parameters trained), actor frozen for 30 PPO
+  updates then a 10-update LR ramp.
+- PPO: grasp/insertion PolicyFlow config (EWMA 0.941, no KL-adaptive LR, actor 5e-5, critic 1e-3, 16 minibatches,
+  1 epoch), gamma 0.99, BC-reference KL 0.1 -> floor 0.01, KL-skip 0.5. 512 envs x 32 decisions, 1500 iterations.
+- Reward: DriveRL (collision -1, off-road -2*max(1, v/10), goal +0.5 once, (1/H) * product of overspeed / TTC /
+  centreline / curb / comfort / pedestrian) + progress capped at 1.2 x expert pace.
+- Diversity: random start 0-7 s, +-0.5 m / +-5 deg / +-20 % speed; 50 % reactive (IDM) envs.
+- 60-iteration probe: replay 0.783 / 6.6 % at-fault / 1.6 % off-road; reactive 0.766 / 3.7 % / 1.6 %.
+- Result (archived as `r1_critic1e3`, stopped at iteration 134): policy improved, critic did not hold.
+  | iter | replay score / at-fault / off-road / progress / goal | reactive score / at-fault / off-road / progress / goal |
+  |---|---|---|
+  | 50 | 0.769 / 7.8 % / 1.8 % / 0.82 / 45 % | 0.757 / 4.1 % / 2.1 % / 0.79 / 37 % |
+  | 100 | 0.805 / 6.1 % / 0.6 % / 0.84 / 47 % | 0.795 / 3.5 % / 0.4 % / 0.81 / 39 % |
+  Value loss stayed ~0.001 until iteration 80, then spiked (21 at 86, 63 at 131). Same signature as the earlier
+  critic-1e-3 probe; the critic-3e-4 runs were stable. -> critic LR 1e-3 (grasp value) too high here.
+- Monitoring gap: the waiter only watched for the unit to end. Added `drivesim/rl_watchdog.sh`: stops the unit when
+  the value loss is > 1 on 3 consecutive iterations or the KL > 1 on 5, and wakes the session.
+
+## Round 2: `rl` (from BC 60k again, user's call: no RL checkpoint carried over)
+- Change: critic LR 1e-3 -> 3e-4. Init BC 60k (`bc/last.pt`), fresh critic, actor frozen for 30 updates + ramp.
+- Everything else as round 1.
+- Result (archived as `r2_dones_bug`, stopped by the watchdog at 131): value loss > 1 from ~122.
+  | iter | replay | reactive |
+  |---|---|---|
+  | 50 | 0.788 / 6.6 % / 1.6 % / 0.84 / 47 % | 0.780 / 3.3 % / 1.4 % / 0.81 / 39 % |
+  | 100 | 0.760 / 5.1 % / 0.4 % / 0.79 / 39 % | 0.736 / 3.7 % / 0.2 % / 0.75 / 34 % |
+- Analysis (Fable agent, verified in code): **bug in our training loop, not a hyper-parameter**. `train_rl.py` passed
+  `dones = terminated` only; PolicyFlow expects `dones = terminated | truncated` (isaaclab_wrapper.py:54). At every
+  window time-out PolicyFlow already adds gamma*V(s_t) (policyflow.py:323), and GAE then also ran on into the NEXT
+  episode's first value (compute_gae, not_dones = 1) -> a feedback loop with gain gamma^(L+1)/(1-gamma) >> 1.
+  Critic checkpoints on logged states: V ~10 at iter 50 and ~90 at iter 100 (true return ~1), highest near the window
+  end; the value loss rose 75x during the actor freeze (actor LR 0). Every earlier run had the bug: gamma 0.998,
+  critic LR 1e-3 and the running normaliser only changed how fast it blew up (the "stable" try5 drifted 1.6 -> 6.4).
+  The round-1 conclusion "critic LR 1e-3 too high" was a misread of this. Round-2 eval drop 50 -> 100 is the same
+  cause (advantages dominated by time-out TD errors).
+
+## Round 3: `rl` (BC 60k, dones fixed)
+- Change: `dones = term | time_out` (train_rl.py, test_plantsim.py). Otherwise as round 2 (critic LR 3e-4).
+- Expect: value loss flat at <= ~1e-4 (logged, i.e. MSE <= 1) including during the actor freeze; V ~1-3 on logged
+  states and not growing between checkpoints.
+- Result (archived as `r3_lr5e5`): **critic fixed** -- value loss flat 2-3e-5 (MSE ~0.3) for all 94 iterations.
+  Eval 50: replay 0.779 / 8.6 % / 0.2 % / 0.84 / 45 %; reactive 0.761 / 4.9 % / 0.2 % / 0.80 / 38 %.
+  Crashed at 95: every minibatch KL-skipped (KL 0.6-2.5 from ~85, 10-15 of 16 skipped) -> PolicyFlow update() dies
+  on `.item()` of its float defaults. With real advantages the actor now moves fast: actor LR 5e-5 too high.
+
+## Round 4: `rl` (BC 60k)
+- Change: actor LR 5e-5 -> 2e-5; train_rl survives an all-skipped update (logs it). Otherwise as round 3.
+- Result (archived as `r4_lr2e5`, 1500 iterations, 368 min): stable (value loss <= 3e-5, 1 KL-skipped minibatch).
+  | iter | replay score / at-fault / off-road / progress / goal | reactive score / at-fault / off-road / progress / goal |
+  |---|---|---|
+  | 100 | 0.834 / 5.5 % / 0.2 % / 0.87 / 53 % | 0.802 / 3.5 % / 0.2 % / 0.83 / 42 % |
+  | 450 | 0.850 / 5.1 % / 0.2 % / 0.88 / 61 % | 0.827 / 3.1 % / 0.6 % / 0.86 / 50 % |
+  | 650 | 0.845 / 4.1 % / 0.2 % / 0.87 / 58 % | 0.831 / 2.1 % / 0.4 % / 0.85 / 46 % |
+  | **750** | **0.865 / 4.7 % / 0.6 % / 0.90 / 63 %** | **0.842 / 2.5 % / 0.6 % / 0.86 / 52 %** |
+  | 1050 | 0.871 / 8.2 % / 1.0 % / 0.94 / 67 % | 0.862 / 5.9 % / 0.4 % / 0.91 / 58 % |
+  | 1300 | 0.831 / 9.8 % / 0.2 % / 0.90 / 62 % | 0.786 / 10.0 % / 0.2 % / 0.85 / 47 % |
+  | 1500 | 0.851 / 9.2 % / 0.2 % / 0.91 / 64 % | 0.846 / 6.2 % / 0.4 % / 0.88 / 52 % |
+- Analysis (Fable agent): training-episode return / at-fault flat from ~iter 400 (1.50 -> 1.54, 12.5 % -> 12.2 %);
+  the at-fault rise after ~850 shows only in the deterministic evals = drift along a return-flat direction. The
+  reward is near-indifferent to that trade (+0.07 progress/goal vs -0.09 extra collision cost). BC-ref KL coefficient
+  sat at the 0.01 floor from iter ~40 (penalty 6e-4 vs policy loss ~4e-3); the knee at ~850 coincides with KL-to-BC
+  ~0.04. Exploration std 0.100 -> 0.092 (no collapse); projection interventions 1.5 % -> 1.9 % (more reliance).
+- Selection rule (from now on): among checkpoints with reactive at-fault <= 3.0 % and replay at-fault <= 5.5 %, the
+  highest mean of replay and reactive score. Round 4 result: **`r4_lr2e5/rl_00750.pt`** (mean 0.853).
+- Not applied: Fable also proposed at-fault penalty -1 -> -2; the user asked to keep DriveRL's reward, so this waits
+  for the user's decision if round 5 does not hold the at-fault rate.
+
+## Round 5: `rl` (BC 60k)
+- Change (user: fix the reward, not the KL anchor): at-fault collision penalty -1 -> -2 (`W_FAULT`, plantsim.py) --
+  first deviation from DriveRL's reward; one collision now costs ~3.3 vs ~2.3. BC-ref KL floor stays 0.01.
+  900 iterations (`--iters 900`). Otherwise as round 4. (A KL-floor-0.05 variant was started and stopped after a
+  few minutes when the user preferred the reward change.)
+- Result (archived as `r5_fault2`, stopped at ~500 of 900): no better than round 4 at the same iterations.
+  Eval 400: replay 0.817 / 4.7 % / goal 52 %, reactive 0.793 / 3.9 % / goal 42 %; eval 450: replay 0.809 / 3.7 %,
+  reactive 0.772 / 4.1 %. The larger collision penalty made it slower (goal 52 % vs 61 % at 400) without fewer
+  at-fault collisions.
+
+## Round 6: `rl` (BC 60k, paper-exact DriveRL reward, data `sim_v2`)
+- User: "follow the paper exactly". The reward was rebuilt from the paper (values) + the released reference code
+  (formulas the paper only names), see the plantsim.py docstring:
+  r = h + (1-d)*goal + (1/75) * prod(cross_lane, centerline, curb, comfort, ttc, overspeed).
+  h: any new collision while the ego moves (> 0.05 m/s) -1, off-road -2*(1+5*tanh(2v/40)); both terminate.
+  goal +0.5 once within 1.5 m of a goal sampled from the expert's future positions (p ~ tau+1).
+  TTC: 3 s constant-velocity sweep, (ttc-0.95)/2.05, sticky x0.5 after the first violation; comfort: 6 nuPlan gates,
+  0.5 on violation, sticky x0.75 after the first; cross-lane 0.4 on a solid line (new map bit, `sim_v2`; box shrunk
+  0.25 m per side for this test, the h5 markings are 0.5-1 m wide); curb / centerline / overspeed as the code.
+  Removed: our progress term, the pedestrian term, the projection penalty, start-state noise.
+  Added (paper A.1.2 / 2.1.2): front-vehicle braking injection (3 % candidates, 5 %/decision, -10 m/s^2) in training
+  envs; scene-consistent insertion of late agents (ego within 5 m / 0.35 rad of the logged pose, no overlap).
+- Kept (not paper): BC init + PolicyFlow (user: start from IL), the safety projection in the env (design doc;
+  `--no-project` turns it off), random start step within the first 7 s.
+- Eval now on all 646 moving validation windows. 900 iterations. Expert replay in this env: return 1.09, goal 98 %,
+  q means overspeed 1.00 / cross-lane 0.95 / centerline 0.99 / curb 0.96 / comfort 0.71 / ttc 0.92.
+- Result (archived as `r6_paper`, 900 iterations, 229 min): safest so far, slower.
+  | iter | replay score / at-fault / progress / goal | reactive score / at-fault / progress / goal |
+  |---|---|---|
+  | 450 | 0.801 / 1.5 % / 0.81 / 76 % | 0.757 / 2.2 % / 0.78 / 71 % |
+  | 600 | 0.796 / 1.5 % / 0.81 / 76 % | 0.767 / 1.9 % / 0.78 / 71 % |
+  | **900** | **0.809 / 1.5 % / 0.82 / 78 %** | **0.778 / 2.2 % / 0.79 / 73 %** |
+  (646 windows, sim_v2, sampled goals: not directly comparable with rounds 1-5.) Selection rule -> rl_00900.
+
+## Round 7: `runs/sim_v3` (route = planner route, BC retrained)
+- Found: in sim_v1/v2 the route was the expert's own driven (smoothed) path, so avoidance manoeuvres were handed to the
+  policy; deployment routes come from a lane-graph planner (lane centre lines). sim_v3: route = CARLA planner route
+  (`route_original` stitched over frames), expert ego still rebuilt from its driven path. Expert max |lat| from the
+  route: median 0.04 m, p95 3.05 m, 8.7 % of windows > 1.5 m (avoidance / lane changes). 18,670 windows, validated.
+- Safety projection corridor now follows the ego's lateral offset (a car parked on the route no longer brakes an
+  overtaking ego).
+- Vehicle: CARLA vehicle.snu.zoox steers the front wheels only (rear 0 deg, max 30 deg) -> keep the kinematic model;
+  zoox dimensions / steering mapping belong to the CARLA low-level controller (to measure on flat ground).
+- Pipeline: BC from PlanT-Flow v2 on sim_v3 (60k steps), then RL with the round-6 setup (paper reward), 900 its.
+- Restarted with (user): 4WS robotaxi -- CARLA vehicle.snu.zoox body 3.63 x 1.90 m, wheelbase 2.50 m, 30 deg max steer;
+  as symmetric counter-phase 4WS the box centre moves along its heading (= our kinematic model) and the max curvature
+  is 2*tan(30 deg)/2.5 = 0.46 1/m (ActionConfig.curv_scale 0.25 -> 0.46; ego size via plantsim.use_ego_size). In CARLA
+  the zoox rear wheels do not steer (max_steer 0) -- the CARLA vehicle needs rear steering enabled before deployment.
+  Training data: PlanT 2.0 HF windows only (`--sources plant`, walkers_v1 dropped): 8,911 windows, train 8,501 / val 410.
+- Result round 7 (`runs/sim_v3/rl`, 900 iterations, 225 min; value loss <= 1.3e-4, 117 KL-skipped minibatches).
+  No checkpoint passes the selection rule (reactive at-fault 3.7-9.9 %). Same 273 moving validation windows,
+  projection on (score / at-fault / any collision / off-road / progress / goal):
+  | policy | replay | reactive |
+  |---|---|---|
+  | BC 60k (`sim_v3/bc`) | 0.857 / 3.3 % / 13.2 % / 1.8 % / 0.90 / 85 % | 0.790 / 7.0 % / 10.3 % / 2.6 % / 0.86 / 77 % |
+  | RL 300 | 0.834 / 4.4 % / 16.8 % / 0.0 % / 0.86 / 78 % | 0.795 / 5.9 % / 9.2 % / 0.0 % / 0.83 / 72 % |
+  | RL 900 | 0.818 / 2.6 % / 18.3 % / 0.0 % / 0.84 / 76 % | 0.786 / 3.7 % / 6.6 % / 0.7 % / 0.81 / 70 % |
+  RL halves the reactive at-fault rate and removes off-road, but drives slower (progress 0.90 -> 0.84), so the
+  progress-weighted score is below BC on replay -- the same safety-for-speed trade as round 6. Replay "any collision"
+  rises (slower ego rear-ended by non-reactive logs). Only 273 eval windows with PlanT-only data: +-1.5 pp is noise.
+- GPU handed back to the rack-insertion session (isaaclab-79) after 22:00 at the user's request.
+- Coordinate note (for connecting the ROS route_planner): all data and the policy use CARLA's left-handed frame
+  (ego frame x forward, y RIGHT); the ROS `map` frame (carla_ros_bridge) is right-handed with y flipped. Planner
+  routes must be converted to the CARLA convention (y -> -y) before building the 20-point route observation.
+  Traffic is right-hand in all PlanT towns and the SNU map; the first videos looked left-hand only because y was
+  drawn upwards (fixed in render_plant.py).

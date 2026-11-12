@@ -26,6 +26,17 @@ def normalize_angle_degree(x):
     x -= 360.0
   return x
 
+def load_json_gz(path, tries=3):
+    """A 30-epoch run once died on a one-off JSONDecodeError for a file that parses fine on re-read -> retry."""
+    for k in range(tries):
+        try:
+            with gzip.open(path) as f:
+                return json.load(f)
+        except (json.JSONDecodeError, OSError, EOFError) as e:
+            print(f"[dataset] read failed ({k + 1}/{tries}) {path!r}: {e}")
+            if k == tries - 1:
+                raise
+
 def rad2deg(theta):
     return normalize_angle_degree(np.rad2deg(theta).item())
 
@@ -57,7 +68,7 @@ class PlanTDataset(Dataset):
             self.parked_rotations = {}
             self.parked_extents = {}
             self.parked_trees = {}
-            parked_cars = np.load("/home/geiger/gwb301/code/PlanT_2_cleanup/PlanT/car_data.npy", allow_pickle=True).item()
+            parked_cars = np.load(os.path.join(os.path.dirname(__file__), "car_data.npy"), allow_pickle=True).item()
             for town, data in parked_cars.items():
                 self.parked_locations[town] = data["locations"]
                 self.parked_rotations[town] = data["rotations"]
@@ -83,11 +94,15 @@ class PlanTDataset(Dataset):
 
         label_raw_path_all = [p[:-5] for p in label_raw_path_all]
 
-        label_raw_path = label_raw_path_all # Could filter here if needed
+        # exclude_towns: route dirs are named <Town>_Rep..., e.g. [Town13] keeps the LB2 validation town out of training
+        exclude = set(self.cfg_train.get("exclude_towns", []))
+        label_raw_path = [p for p in label_raw_path_all if os.path.basename(p.rstrip("/")).split("_")[0] not in exclude]
+        print(f"exclude_towns {sorted(exclude)}: dropped {len(label_raw_path_all) - len(label_raw_path)} routes")
 
         logging.info(f"Found {len(label_raw_path)} results jsons.")
 
         total_routes = 0
+        missing_logs = 0
         skipped_routes = 0
         trainable_routes = 0
 
@@ -122,6 +137,9 @@ class PlanTDataset(Dataset):
                 log_file = root.rstrip("/")[:-4]+"/slurm/run_files/logs/"+log_file
 
                 silentcrash = False
+                if not os.path.isfile(log_file):  # can't check for silent crashes (e.g. collection job killed) -> skip
+                    missing_logs += 1
+                    continue
                 with open(log_file, "r", encoding="utf8") as f:
                     lines = f.readlines()
                 for line in lines:
@@ -173,7 +191,7 @@ class PlanTDataset(Dataset):
         print(f"Loading {len(self.labels)} samples")
         print('Total amount of routes:', total_routes)
         print('Skipped routes:', skipped_routes)
-        print('Trainable routes:', trainable_routes)
+        print('Trainable routes:', trainable_routes, '| skipped for missing collection log:', missing_logs)
 
     def __len__(self) -> int:
         """Returns the length of the dataset."""
@@ -232,8 +250,8 @@ class PlanTDataset(Dataset):
         loaded_measurements = []
 
         for i in range(self.cfg_train.seq_len + self.cfg.model.waypoints.wps_len):
-            measurements_i = json.load(gzip.open(measurements[i]))
-            labels_i = json.load(gzip.open(labels[i]))
+            measurements_i = load_json_gz(measurements[i])
+            labels_i = load_json_gz(labels[i])
 
             loaded_labels.append(labels_i)
             loaded_measurements.append(measurements_i)
@@ -252,11 +270,15 @@ class PlanTDataset(Dataset):
         sample["ego_speed"] = loaded_measurements[self.cfg_train.seq_len - 1]["speed"]
 
         speed_limit = loaded_measurements[self.cfg_train.seq_len - 1]["speed_limit"]
-        speed_limit = round(speed_limit*3.6) # TODO
-        sample["speed_limit"] = self.speed_cats[speed_limit]
+        if self.cfg_train.get("speed_limit_continuous", False):
+            sample["speed_limit"] = float(speed_limit)  # m/s
+        else:
+            sample["speed_limit"] = self.speed_cats[round(speed_limit*3.6)]
 
         if loaded_measurements[self.cfg_train.seq_len - 1]["brake"]: # Just in case
             sample["target_speed"] = 0.0
+        # stop/go flag label: the expert commands a stop (target speed 0, incl. braking down to a stop)
+        sample["stop"] = float(sample["target_speed"] < 0.1)
 
         if self.cfg_train.get("input_bev", False):
             bev = Image.open(self.BEV[index].decode())
@@ -588,6 +610,27 @@ def interpolate_route(points):
 
     return interp_points
 
+class NextFramePairs(Dataset):
+    """(frame t, frame t+1 = 0.25 s later) of the same route, for the stop-flag consistency loss.
+    Consecutive dataset indices are consecutive frames of a route; a route's last frame pairs with itself."""
+
+    def __init__(self, ds):
+        self.ds = ds
+        routes = [os.path.dirname(os.path.dirname(frames[0].decode())) for frames in ds.labels]
+        self.next = [i + 1 if i + 1 < len(routes) and routes[i + 1] == routes[i] else i for i in range(len(routes))]
+
+    def __len__(self):
+        return len(self.ds)
+
+    def __getitem__(self, i):
+        return self.ds[i], self.ds[self.next[i]]
+
+
+def generate_pair_batch(pairs):
+    """Interleaved batch [t_0, t_0+1, t_1, t_1+1, ...]: rows (2k, 2k+1) are a pair."""
+    return generate_batch([s for pair in pairs for s in pair])
+
+
 def generate_batch(data_batch):
     maxseq = max([len(sample["input"]) for sample in data_batch])
     B = len(data_batch)
@@ -613,7 +656,7 @@ def generate_batch(data_batch):
         y_batch_objs.extend(sample["output"])
 
         for key in keys:
-            if key == "speed_limit":
+            if key == "speed_limit" and isinstance(sample[key], int):  # category index -> nn.Embedding
                 batches[key].append(torch.tensor(sample[key], dtype=torch.int))
             else:
                 if torch.is_tensor(sample[key]):

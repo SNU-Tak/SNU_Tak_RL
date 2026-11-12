@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Teacher RL: PolicyFlow PPO from the BC policy in minisim (5 Hz, safety projection in the loop).
+
+    python train_rl.py --data ../datasets/sim_v1 --init ../runs/sim_bc_v1/last.pt --out ../runs/sim_rl_v1 \
+        --device cuda --envs 1024 --rollouts 32 --iters 2000
+
+KL to the frozen BC policy with a floor (--kl-min) keeps it near the expert's behaviour. Logs one json line per
+iteration (episode score, at-fault, off-road, goal, projection interventions, PolicyFlow losses) to <out>/log.jsonl;
+closed-loop evaluation on the validation routes every --eval-every iterations; checkpoints {"actor", "critic"}.
+"""
+import argparse
+import copy
+import json
+import os
+import time
+
+import torch
+
+import plantsim as P
+from minisim import SimConfig
+from minisim.data import load_subset, scenario_files
+from policyflow_torch.agents import PolicyFlow
+from policyflow_torch.storage import ReplayBuffer
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--data", required=True)
+ap.add_argument("--init", required=True, help="plantsim checkpoint to start the actor from (BC or an earlier RL run)")
+ap.add_argument("--ref", default="", help="BC checkpoint for the reference KL (default: --init)")
+ap.add_argument("--out", required=True)
+ap.add_argument("--device", default="cuda")
+# PPO settings follow the grasp / insertion runs (XHandHolidayPolicyFlowCfg in isaaclab3_newton
+# scripts/reinforcement_learning/policyflow/xhand_holiday_models.py + its CLI defaults): no KL-adaptive LR,
+# PPO-EWMA, actor 5e-5, critic 1e-3, 16 minibatches, 1 epoch, BC-reference KL 0.1 decaying over 100 updates.
+# The PlanT encoder (BERT + token embeddings) is frozen in RL by default, so only the condition projection and the
+# flow head (~0.9 M parameters, an MLP like the grasp actor) learn: the 26 M-parameter encoder made PPO diverge at
+# grasp learning rates (KL 83 at 5e-5) and needed 17 GB.
+# Start: BC checkpoint; actor frozen for --actor-freeze updates while the fresh critic fits, then the actor LR ramps
+# up over --warmup updates. Differences from grasp: gamma 0.99 (0.998 diverged the critic: every clean episode ends
+# in a window truncation bootstrapped with V), critic on fixed-scaled observations (plantsim.Critic), BC-reference
+# KL keeps a floor (design doc), no tanh squash (BC was trained on unsquashed targets).
+ap.add_argument("--envs", type=int, default=512)
+ap.add_argument("--rollouts", type=int, default=32, help="decisions per env per iteration (6.4 s)")
+ap.add_argument("--iters", type=int, default=900)
+ap.add_argument("--mini-batches", type=int, default=16)
+ap.add_argument("--epochs", type=int, default=1)
+ap.add_argument("--gamma", type=float, default=0.99)
+ap.add_argument("--lr", type=float, default=2e-5, help="actor; 5e-5 KL-skipped whole updates by ~iter 90 (round 3)")
+ap.add_argument("--critic-lr", type=float, default=3e-4)
+ap.add_argument("--actor-freeze", type=int, default=30, help="PPO updates with actor LR 0 (critic fits first)")
+ap.add_argument("--warmup", type=int, default=10, help="PPO updates of linear actor LR ramp after the freeze")
+ap.add_argument("--train-encoder", action="store_true", help="also fine-tune the PlanT encoder in RL")
+ap.add_argument("--reactive-frac", type=float, default=0.5, help="training envs with IDM agents (DriveRL 1:1)")
+ap.add_argument("--no-randomize", action="store_true", help="logged start step, no front-vehicle braking")
+ap.add_argument("--std", type=float, default=0.2, help="initial exploration std in normalised action units")
+ap.add_argument("--kl0", type=float, default=0.1)
+ap.add_argument("--kl-decay", type=float, default=100.0)
+ap.add_argument("--kl-min", type=float, default=0.01)
+ap.add_argument("--kl-skip", type=float, default=0.5, help="skip minibatches whose approx KL exceeds this (0: off)")
+ap.add_argument("--no-project", action="store_true")
+ap.add_argument("--limit", type=int, default=0)
+ap.add_argument("--sources", default="plant", choices=("plant", "all"), help="plant: PlanT 2.0 HF data only (no walkers_v1)")
+ap.add_argument("--eval-every", type=int, default=50)
+ap.add_argument("--eval-num", type=int, default=0, help="first N moving validation windows (0: all)")
+A = ap.parse_args()
+os.makedirs(A.out, exist_ok=True)
+torch.manual_seed(0)
+
+cfg = SimConfig()
+tokens = P.select_tokens(A.data, A.sources, A.limit)
+bank = load_subset(A.data, tokens, cfg, device=A.device)
+P.use_ego_size(bank)                               # SNU robotaxi body (4WS, see plantsim.EGO_SIZE)
+tr, va = P.route_split(bank.tokens)
+va = va or tr[-max(1, len(tr) // 20):]
+tr = P.moving_ids(bank, tr, keep_still=0.25)       # most stuck / queue windows out of the pool
+va = P.moving_ids(bank, va)                         # evaluation: windows where the expert actually drives
+env = P.PlantEnv(bank, cfg, num_envs=A.envs, project=not A.no_project, randomize=not A.no_randomize,
+                 reactive_frac=A.reactive_frac)
+env.pool = torch.tensor(tr, device=env.device)
+print(f"{bank}  train {len(tr)}  val {len(va)}  envs {A.envs}")
+
+actor = P.make_actor(A.device, A.init, std_init=A.std)
+P.no_dropout(actor.model)                           # before the BC reference copy below
+if not A.train_encoder:                             # RL trains the condition projection + flow head only
+    for p_ in actor.model["condition"].parameters():
+        p_.requires_grad_(False)
+    for p_ in actor.model["condition"].proj.parameters():
+        p_.requires_grad_(True)
+n_train = sum(p_.numel() for p_ in actor.model.parameters() if p_.requires_grad)
+print(f"actor parameters trained in RL: {n_train / 1e6:.2f} M")
+critic = P.make_critic(A.device)
+actor.init_proximal(beta_prox=0.941)                # PPO-EWMA proximal policy
+rb = ReplayBuffer(memory_size=A.rollouts, num_envs=A.envs, device=A.device)
+agent = PolicyFlow(models={"actor": actor, "critic": critic}, replay_buffer=rb, device=A.device, cfg={
+    "learning_rate": A.lr, "critic_learning_rate": A.critic_lr, "mini_batches": A.mini_batches,
+    "learning_epochs": A.epochs, "discount_factor": A.gamma, "lam": 0.95, "time_limit_bootstrap": True,
+    "ratio_clip": 0.2, "clip_predicted_values": True, "value_clip": 0.2, "value_loss_scale": 1e-4,
+    "gaussian_entropy_loss_scale": 1e-5, "brownian_reg_loss_scale": 1e-4, "grad_norm_clip": 1.0,
+    "use_kl_lr_schedule": False, "use_ewma": True, "beta_prox": 0.941,
+    "actor_lr_warmup_steps": 0,             # freeze + ramp done below (PolicyFlow's warm-up has no freeze)
+    "action_clip": 0.0,                      # no tanh squash: the env clips to [-1, 1] (BC targets reach +-1)
+    "bc_ref_kl_coef0": A.kl0, "bc_ref_kl_decay_steps": A.kl_decay, "bc_ref_kl_min": A.kl_min,
+    "kl_skip_threshold": A.kl_skip})
+agent.init_replay_buffer(P.OBS_DIM, P.OBS_DIM, 2)
+if A.ref and A.ref != A.init:                       # e.g. continuing from RL: the KL anchor stays the BC policy
+    ref = P.make_actor(A.device, A.ref, std_init=A.std)
+    P.no_dropout(ref.model)
+    with torch.no_grad():                           # same exploration std as the actor: KL compares the means
+        ref.model["variance"]._log_std.copy_(actor.model["variance"]._log_std)
+    agent.set_bc_ref_model(ref)
+else:
+    agent.set_bc_ref_model(copy.deepcopy(actor))
+
+obs, info = env.reset()
+logf = open(os.path.join(A.out, "log.jsonl"), "a")
+t0 = time.time()
+for it in range(1, A.iters + 1):
+    eps = {}
+    for _ in range(A.rollouts):
+        with torch.inference_mode():
+            u, ainfo = agent.draw_actions(obs, info)
+            nobs, r, term, info = env.step(u)
+            # PolicyFlow wants dones = terminated | truncated (isaaclab_wrapper.py:54): it bootstraps the time-out
+            # with gamma*V itself, and GAE must not run on into the next episode's values (it did: V grew ~10x per
+            # 50 iterations and blew up the critic in every earlier run)
+            agent.process_transition(observations_dict=obs, environement_info=info, actions=u, rewards=r.clone(),
+                                     next_observations_dict=nobs, dones=term | (info["time_outs"] > 0), actions_info=ainfo)
+        obs = nobs
+        for k, v in info.get("episodes", {}).items():
+            if k not in ("env_index", "scenario"):
+                eps.setdefault(k, []).append(v.float().cpu())
+    lr_now = 0.0 if it <= A.actor_freeze else A.lr * min(1.0, (it - A.actor_freeze) / max(1, A.warmup))
+    agent.optimizer.param_groups[0]["lr"] = lr_now   # group 0 = actor
+    try:
+        stats = agent.update()
+    except AttributeError:          # PolicyFlow: every minibatch KL-skipped -> its stats are left as floats
+        stats = {"Loss/all_minibatches_skipped": 1.0}
+    rec = {"iter": it, "min": round((time.time() - t0) / 60, 1),
+           **{f"ep/{k}": float(torch.cat(v).mean()) for k, v in eps.items()},
+           **{k: (float(v) if torch.is_tensor(v) or isinstance(v, (int, float)) else v) for k, v in stats.items()}}
+    if it % A.eval_every == 0 or it == A.iters:
+        ev = va[:A.eval_num] if A.eval_num > 0 else va
+        rec["eval"] = P.evaluate(actor, bank, cfg, ev, project=not A.no_project)
+        rec["eval_reactive"] = P.evaluate(actor, bank, cfg, ev, project=not A.no_project, reactive=True)
+        ck = {"actor": actor.model.state_dict(), "critic": critic.state_dict(), "iter": it, "args": vars(A)}
+        torch.save(ck, os.path.join(A.out, f"rl_{it:05d}.pt"))
+        torch.save(ck, os.path.join(A.out, "last.pt"))
+    logf.write(json.dumps(rec) + "\n")
+    logf.flush()
+    print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in rec.items()}), flush=True)

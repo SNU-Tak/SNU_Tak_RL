@@ -1,0 +1,95 @@
+{
+ "clean_eval": {
+  "expert": {
+   "score": 0.9515838027000427,
+   "at_fault": 0.01953125,
+   "offroad": 0.009765625,
+   "collision": 0.0390625,
+   "progress_ratio": 0.9684377908706665,
+   "interventions": 0.00945312436670065,
+   "goal": 0.78125
+  },
+  "BC 1.5\ub9cc \uc2a4\ud15d": {
+   "score": 0.7073966860771179,
+   "at_fault": 0.14453125,
+   "offroad": 0.1015625,
+   "collision": 0.1953125,
+   "progress_ratio": 0.8963046073913574,
+   "interventions": 0.020885415375232697,
+   "goal": 0.56640625
+  },
+  "BC 2\ub9cc \uc2a4\ud15d": {
+   "score": 0.6728426814079285,
+   "at_fault": 0.09765625,
+   "offroad": 0.0625,
+   "collision": 0.259765625,
+   "progress_ratio": 0.7835177183151245,
+   "interventions": 0.009348957799375057,
+   "goal": 0.2265625
+  },
+  "BC 2.5\ub9cc \uc2a4\ud15d": {
+   "score": 0.6681712865829468,
+   "at_fault": 0.220703125,
+   "offroad": 0.01171875,
+   "collision": 0.3515625,
+   "progress_ratio": 0.8167396187782288,
+   "interventions": 0.011484374292194843,
+   "goal": 0.390625
+  },
+  "BC 3\ub9cc \uc2a4\ud15d": {
+   "score": 0.6449835896492004,
+   "at_fault": 0.134765625,
+   "offroad": 0.1015625,
+   "collision": 0.259765625,
+   "progress_ratio": 0.787375807762146,
+   "interventions": 0.00679687550291419,
+   "goal": 0.3359375
+  },
+  "BC 4\ub9cc \uc2a4\ud15d": {
+   "score": 0.8312051892280579,
+   "at_fault": 0.083984375,
+   "offroad": 0.005859375,
+   "collision": 0.16796875,
+   "progress_ratio": 0.8956598043441772,
+   "interventions": 0.011614583432674408,
+   "goal": 0.47265625
+  },
+  "BC 4.5\ub9cc \uc2a4\ud15d": {
+   "score": 0.8001340627670288,
+   "at_fault": 0.091796875,
+   "offroad": 0.021484375,
+   "collision": 0.18359375,
+   "progress_ratio": 0.8767105937004089,
+   "interventions": 0.00950520858168602,
+   "goal": 0.40234375
+  },
+  "BC 5\ub9cc \uc2a4\ud15d": {
+   "score": 0.781590461730957,
+   "at_fault": 0.13671875,
+   "offroad": 0.015625,
+   "collision": 0.228515625,
+   "progress_ratio": 0.8817148208618164,
+   "interventions": 0.013072916306555271,
+   "goal": 0.498046875
+  },
+  "BC 5.5\ub9cc \uc2a4\ud15d": {
+   "score": 0.8006466627120972,
+   "at_fault": 0.05859375,
+   "offroad": 0.017578125,
+   "collision": 0.185546875,
+   "progress_ratio": 0.8471758961677551,
+   "interventions": 0.008567707613110542,
+   "goal": 0.373046875
+  },
+  "BC 6\ub9cc \uc2a4\ud15d (RL \uc2dc\uc791\uc810)": {
+   "score": 0.7994722723960876,
+   "at_fault": 0.072265625,
+   "offroad": 0.025390625,
+   "collision": 0.1796875,
+   "progress_ratio": 0.8550873398780823,
+   "interventions": 0.009453125298023224,
+   "goal": 0.421875
+  }
+ },
+ "n_windows": 18670
+}

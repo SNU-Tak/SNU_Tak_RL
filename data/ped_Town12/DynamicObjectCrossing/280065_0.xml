@@ -1,0 +1,11 @@
+<routes><route id="28" town="Town12"><weathers>
+         <weather route_percentage="0" cloudiness="5.0" precipitation="0.0" precipitation_deposits="0.0" wetness="0.0" wind_intensity="10.0" sun_azimuth_angle="-1.0" sun_altitude_angle="90.0" fog_density="2.0" />
+         <weather route_percentage="100" cloudiness="5.0" precipitation="0.0" precipitation_deposits="0.0" wetness="0.0" wind_intensity="10.0" sun_azimuth_angle="-1.0" sun_altitude_angle="15.0" fog_density="2.0" />
+      </weathers>
+      <waypoints><position x="-2796.9" y="2799.7" z="348.9" /><position x="-2803.6" y="2830.0" z="349.6" /><position x="-2810.1" y="2859.3" z="350.2" /><position x="-2816.6" y="2888.6" z="350.6" /><position x="-2823.1" y="2917.8" z="351.0" /><position x="-2829.9" y="2947.0" z="351.3" /><position x="-2838.8" y="2975.5" z="351.6" /><position x="-2845.9" y="2994.1" z="351.8" /></waypoints><scenarios><scenario name="DynamicObjectCrossing_4" type="DynamicObjectCrossing">
+            <trigger_point x="-2801.1" y="2818.8" z="349.4" yaw="102.5" />
+            <distance value="50" />
+            <blocker_model value="vehicle.audi.tt" />
+            <crossing_angle value="10" />
+         </scenario>
+         </scenarios></route></routes>

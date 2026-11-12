@@ -1,0 +1,1 @@
+working_dir: ${oc.env:PLANT2_ROOT}   # export PLANT2_ROOT=<this repo> (only lit_train.py uses it)

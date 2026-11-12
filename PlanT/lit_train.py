@@ -15,9 +15,9 @@ from util.logging import setup_logging, sync_wandb
 # from dataloader import get_dataloader
 from lit_module import LitHFLM
 
-from dataset import generate_batch
-from dataset import PlanTDataset
-from torch.utils.data import DataLoader
+from dataset import generate_batch, generate_pair_batch
+from dataset import PlanTDataset, NextFramePairs
+from torch.utils.data import DataLoader, ConcatDataset
 
 @hydra.main(config_path=f"config", config_name="config")
 def main(cfg):
@@ -67,7 +67,7 @@ def main(cfg):
         project=cfg.exp_folder_name,
         name=cfg.wandb_name,
         config=OmegaConf.to_container(cfg, resolve=True, throw_on_missing=True),
-        entity="seqdrive",
+        entity=os.environ.get("WANDB_ENTITY"),  # None -> your default wandb entity
     )
     Path(f"{cfg.model.training.log_path}/TBLogger").mkdir(parents=True, exist_ok=True)
     TBlogger = TensorBoardLogger(cfg.model.training.log_path, name="TBLogger")
@@ -97,20 +97,30 @@ def main(cfg):
     )
     checkpoint_callback.CHECKPOINT_NAME_LAST = f"last_{seed}"
 
-    dataset = PlanTDataset(os.environ.get('DS')+"/data", cfg, shared_dict=shared_dict)
+    # DS=dir1:dir2 trains on several datasets (each dir has data/ and slurm/run_files/logs/)
+    datasets = [PlanTDataset(d + "/data", cfg, shared_dict=shared_dict) for d in os.environ['DS'].split(":")]
+    batch_size, collate = cfg.model.training.batch_size, generate_batch
+    if cfg.model.get("flow", {}).get("stop_consistency_weight", 0) > 0:  # stop-flag consistency needs frame pairs
+        datasets = [NextFramePairs(d) for d in datasets]
+        batch_size, collate = batch_size // 2, generate_pair_batch  # same frames per step on the GPU
+    dataset = ConcatDataset(datasets)
 
     train_loader = DataLoader(
         dataset,
         shuffle=True,
         pin_memory=True,
-        batch_size=cfg.model.training.batch_size,
-        collate_fn=generate_batch,
+        batch_size=batch_size,
+        collate_fn=collate,
         num_workers=cfg.model.training.num_workers,
     )
 
     val_loader = None
 
-    GPT_model = LitHFLM(cfg=cfg)
+    if cfg.model.name == "PlanTFlow":
+        from flow_model import LitPlanTFlow
+        GPT_model = LitPlanTFlow(cfg=cfg)
+    else:
+        GPT_model = LitHFLM(cfg=cfg)
 
     wandblogger.watch(GPT_model)
 
@@ -133,7 +143,7 @@ def main(cfg):
     else:
         trainer = Trainer(
             callbacks=checkpoint_callback,
-            accelerator="gpu",
+            accelerator=cfg.get("accelerator", "gpu"),  # +accelerator=cpu for a GPU-free dry run
             devices=1,
             logger=[csvlogger, wandblogger, TBlogger],
             log_every_n_steps=2,

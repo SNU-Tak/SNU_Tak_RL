@@ -39,6 +39,7 @@ from srunner.scenariomanager.scenarioatomics.atomic_criteria import (CollisionTe
 
 from srunner.scenarios.basic_scenario import BasicScenario
 from srunner.scenarios.background_activity import BackgroundBehavior
+from srunner.scenarios import background_walkers
 from srunner.scenariomanager.weather_sim import RouteWeatherBehavior
 from srunner.scenariomanager.lights_sim import RouteLightsBehavior
 from srunner.scenariomanager.timer import RouteTimeoutBehavior
@@ -402,6 +403,9 @@ class RouteScenario(BasicScenario):
 
         # Add the Background Activity
         behavior.add_child(BackgroundBehavior(self.ego_vehicles[0], self.route, name="BackgroundActivity"))
+        walkers = background_walkers.from_env(self.ego_vehicles[0], self.route)  # BACKGROUND_WALKERS=N, off by default
+        if walkers is not None:
+            behavior.add_child(walkers)
 
         behavior.add_children(scenario_behaviors)
         return behavior

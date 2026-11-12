@@ -1,0 +1,11 @@
+<routes><route id="22" town="Town12"><weathers>
+         <weather route_percentage="0" cloudiness="60.0" precipitation="60.0" precipitation_deposits="60.0" wetness="0.0" wind_intensity="60.0" sun_azimuth_angle="-1.0" sun_altitude_angle="45.0" fog_density="3.0" />
+         <weather route_percentage="100" cloudiness="80.0" precipitation="0.0" precipitation_deposits="50.0" wetness="20.0" wind_intensity="10.0" sun_azimuth_angle="-1.0" sun_altitude_angle="45.0" fog_density="3.0" />
+      </weathers>
+      <waypoints><position x="2552.8" y="2063.1" z="356.4" /><position x="2582.9" y="2063.0" z="355.4" /><position x="2612.9" y="2062.8" z="354.5" /><position x="2643.7" y="2062.7" z="354.1" /><position x="2673.3" y="2062.5" z="354.1" /><position x="2703.3" y="2062.3" z="354.6" /><position x="2733.3" y="2062.1" z="355.2" /><position x="2752.3" y="2062.0" z="355.6" /></waypoints><scenarios><scenario name="DynamicObjectCrossing_3" type="DynamicObjectCrossing">
+            <trigger_point x="2571.7" y="2063.0" z="355.8" yaw="-0.3" />
+            <distance value="45" />
+            <blocker_model value="static.prop.foodcart" />
+            <crossing_angle value="7" />
+         </scenario>
+         </scenarios></route></routes>

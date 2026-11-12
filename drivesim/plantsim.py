@@ -1,0 +1,778 @@
+"""PlanT-Flow control policy in minisim: observation, policy, reward, action projection, 5 Hz env.
+
+Policy: PlanT 2.0 object-token encoder (weights from a PlanT-Flow checkpoint) + PolicyFlow flow head over one
+control action u = (a / 8 m/s^2, kappa / 0.25 1/m), decided at 5 Hz and held for 2 sim steps (0.1 s each).
+
+Observation (flat, so PolicyFlow's replay buffer can hold it), all in the ego frame of PlanT (x forward):
+    ego      3      speed [m/s], speed limit [m/s], distance to the destination [m] (capped, see DEST_FAR)
+    route    20x2   route points 2.5 m .. 21.5 m ahead, 1 m apart (PlanT's route_original)
+    rays     32     distance to the drivable-area edge [m], up to 30 (minisim's rays; PlanT's BEV slot)
+    objects  40x7   [PlanT class, x, y, yaw deg, speed km/h, width, length], PlanT's range ellipse, nearest first
+Token order in the transformer is PlanT's [plan x2, BEV, speed limit, route, objects]: the rays take the BEV slot,
+ego speed is added to the speed-limit token and the destination to the route token through zero-initialised
+layers, so a loaded checkpoint starts out computing exactly what it was trained to.
+
+Reward, per 0.2 s decision = DriveRL's (arXiv 2609.06055, appendix A.4), nothing added:
+    r = h + (1 - d) * g + (1/H) * prod_k q_k,   H = (T - 1) / DECISION = 75,   d = [hard event this decision]
+  h  collision: -1 for a NEW contact of the ego box with any agent box (whoever is at fault, rear-ended included)
+     while the ego moves > 0.05 m/s (nuplan_collision.py); off-road (minisim's judge): -2 (1 + 5 tanh(2 clamp(v/40,
+     0, 1))) (base -2 from the paper, speed scale off_road.py:211-217). Both end the episode; that step pays h only.
+     No take-back of reward paid earlier. minisim's at-fault flag is kept for the metrics only.
+  g  goal: +0.5 once when the ego centre comes within 1.5 m of the goal (tested every 0.1 s sim step); no termination.
+     Goal (A.3, goal_position_utils): the expert's logged position at tau in (t_start, T-1], P(tau) ~ tau - t_start + 1.
+  q_k, k in {cross_lane, centerline, curb, comfort, ttc, overspeed}:
+     cross_lane  0.4 when the ego box touches a solid lane marking (white / yellow, raster bit 2) (off_road.py:218)
+     centerline  1 - 0.25 clamp(d / (d + 1.75 - w/2), 0, 1), d = |lateral offset from the route|, w = ego width;
+                 1 while cross_lane fires (center_line.py:290-308)
+     curb        0.5 clamp(1 - 0.7 sqrt(v / 11.11), 0.3, 1) when the ego box grown by 0.7 m on every side has a
+                 perimeter point off the drivable area, else 1 (center_line.py:269-287)
+     comfort     0.5 if a gate fails on the executed motion (0.2 s finite differences; the reference's Savitzky-Golay
+                 smoothing is skipped): lon accel in (-4.05, 2.4), |v^2 kappa| < 4.89, |lon jerk| < 4.13,
+                 |(lon jerk, lat jerk)| < 8.37, |yaw rate| < 0.95, |yaw accel| < 1.93, else 1; sticky: x 0.75 on
+                 every decision after the first violation (comfort.py:224-265, 172-186)
+     ttc         clamp((ttc - 0.95) / (3 - 0.95), 0, 1); ttc from constant-velocity propagation of the ego and every
+                 valid agent in front (bearing within 150 deg, not in contact now) in 0.1 s steps to 3 s, 0 in an
+                 at-fault collision; sticky: x 0.5 on every decision after the first ttc <= 0.95 (nuplan_ttc.py)
+     overspeed   clamp(1 - (v - v_limit) / 2.23, 0, 1) (center_line.py:605-621)
+  The safety projection is part of the env but costs nothing in the reward.
+
+Background agents (A.1.2, 2.1.2): per episode 1:1 log replay / reactive (--reactive-frac 0.5): in reactive envs moving
+vehicles drive their own logged path, tracking the log speed and position when free and IDM-braking (1 m min gap,
+1.5 s headway) for the ego or another agent ahead; walkers and static objects replay. Front-vehicle braking (training
+envs): a vehicle present at the start in the 3 m lateral corridor ahead of the ego is a candidate with p 0.03, each
+decision a candidate triggers with p 0.05 and then brakes at -10 m/s^2 along its path until stopped, then returns to
+its provider. Scene-consistent insertion (all envs): an agent absent at the start step is released when it is in the
+log, the ego is within 5 m / 0.35 rad of its logged pose, and the agent overlaps neither the ego nor a visible agent.
+Scene sampling (training): random start step in the first 7 s of the window, at the logged state (no noise).
+Evaluation: logged start, no braking, log replay (and optionally all-reactive).
+
+Projection (the rule-based safety layer, part of the env, so PPO stays on the policy's own action):
+acceleration capped by the stopping distance to the nearest object in the corridor along the route when time to
+collision < 2 s. Curvature is not projected.
+"""
+import math
+import os
+import sys
+
+import torch
+import torch.nn as nn
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.join(HERE, "..", "PlanT")]
+
+try:                                 # policyflow_torch.agents imports isaaclab.utils.configclass (a dataclass
+    import isaaclab.utils  # noqa: F401  decorator); this env has no Isaac Lab -> a stand-in
+except ImportError:
+    import dataclasses
+    import types
+    _u = types.ModuleType("isaaclab.utils")
+    _u.configclass = lambda c: dataclasses.dataclass(c) if not any(
+        isinstance(v, (list, dict, set)) for v in vars(c).values()) else c
+    sys.modules["isaaclab"] = types.ModuleType("isaaclab")
+    sys.modules["isaaclab"].utils = _u
+    sys.modules["isaaclab.utils"] = _u
+
+from minisim.geometry import obb_overlap, wrap_angle  # noqa: E402
+from minisim.obs import drivable_at, raycast, route_points  # noqa: E402
+from minisim.config import ObsConfig  # noqa: E402
+from minisim.env import VecEnv  # noqa: E402
+from minisim.judges import logged_agents  # noqa: E402
+
+EGO_SIZE = (3.63, 1.90)              # SNU robotaxi (CARLA vehicle.snu.zoox): length, width [m]; wheelbase 2.50 m
+
+
+def use_ego_size(bank, size=EGO_SIZE):
+    """The ego of every scenario becomes the robotaxi (the logs were driven by a ~4.9 m CARLA car; same centre path)."""
+    bank.ego_size[:] = torch.tensor(size, device=bank.ego_size.device)
+    return bank
+
+
+N_OBJ, N_ROUTE, N_RAY = 40, 20, 32
+OBS_DIM = 3 + 2 * N_ROUTE + N_RAY + 7 * N_OBJ
+DEST_FAR = 100.0                     # no destination in the window (all current data): the token says "far"
+DECISION = 2                         # sim steps per decision: 5 Hz
+# reward (DriveRL A.4; see the module doc)
+W_COLL, COLL_MIN_V = -1.0, 0.05      # new collision of any kind (DriveRL only counts it while the ego moves > 0.05 m/s;
+                                     # we count it always, user: avoid collisions caused by others too; COLL_MIN_V unused)
+W_GOALDIST = 1.0                     # goal-distance shaping, total over an episode that reaches its goal (ours)
+W_GOAL, GOAL_RADIUS = 0.5, 1.5
+D_LANE, CENTER_MIN = 1.75, 0.75      # centreline: half lane width [m], score at the lane edge
+CURB_MARGIN = 0.7                    # curb: ego box grown by this on every side [m]
+Q_CROSS = 0.4                        # cross-lane: touching a solid lane marking
+CROSS_SHRINK = 0.25                   # m per side off the ego box for that test (calibration knob: the h5 markings are
+                                     # 1-2 px = 0.5-1 m wide, so the raster over-reports touches; 0 = as specified)
+OVERSPEED_TOL = 2.23                 # m/s (5 mph) above the limit -> score 0
+COMFORT = dict(a_min=-4.05, a_max=2.4, lat=4.89, jerk=4.13, jerk_mag=8.37, yaw_rate=0.95, yaw_acc=1.93)
+Q_COMFORT, STICKY_COMFORT = 0.5, 0.75
+TTC_HORIZON, TTC_DT, TTC_MIN, STICKY_TTC = 3.0, 0.1, 0.95, 0.5
+# background agents (DriveRL A.1.2, 2.1.2)
+BRAKE_CAND, BRAKE_TRIG, BRAKE_DECEL, BRAKE_LAT = 0.03, 0.05, 10.0, 3.0
+INSERT_DIST, INSERT_YAW = 5.0, 0.35
+PLANT_CLASS = (1.0, 2.0, 3.0, 3.0)   # minisim type (vehicle, pedestrian, bicycle, static) -> PlanT class
+RAY_SAMPLES = ObsConfig().ray_samples
+RANGE, FRONT = 50.0, 2.0             # PlanT: objects inside x^2/FRONT^2 + y^2 <= RANGE^2 (x > 0), circle behind
+IDM = dict(a_max=2.0, b=3.0, headway=1.5, s_min=1.0, kp=1.0, kv=2.0, look=50.0)   # reactive agents
+
+
+# ----------------------------------------------------------------------------- observation
+def plant_obs(bank, sc, x, y, yaw, v, s, t, dest=None, agents=None):
+    """(B, OBS_DIM) for env state tensors of shape (B,). ``agents`` = (states, valid) if not the log at t."""
+    dev = x.device
+    B = x.shape[0]
+    c, si = torch.cos(yaw)[:, None], torch.sin(yaw)[:, None]
+    to_ego = lambda dx, dy: (dx * c + dy * si, -dx * si + dy * c)  # noqa: E731
+
+    dest = torch.full_like(v, DEST_FAR) if dest is None else dest.clamp(max=DEST_FAR)
+    ego = torch.stack([v, bank.speed_limit[sc], dest], 1)
+
+    offs = 2.5 + torch.arange(N_ROUTE, device=dev, dtype=torch.float32)
+    rx, ry = route_points(bank, sc, s[:, None] + offs[None])
+    rx, ry = to_ego(rx - x[:, None], ry - y[:, None])
+    route = torch.stack([rx, ry], -1).flatten(1)
+
+    rays = raycast(bank, sc, x, y, yaw, N_RAY, RAY_SAMPLES)
+
+    A = bank.agents.shape[1]
+    ag, ok = agents if agents is not None else logged_agents(bank, sc, t)
+    lx, ly = to_ego(ag[..., 0] - x[:, None], ag[..., 1] - y[:, None])
+    ok = ok & (torch.where(lx > 0, (lx / FRONT) ** 2 + ly ** 2, lx ** 2 + ly ** 2) <= RANGE ** 2)
+    k = min(N_OBJ, A)
+    idx = torch.where(ok, lx ** 2 + ly ** 2, torch.full_like(lx, float("inf"))).topk(k, largest=False).indices
+    g = lambda z: torch.gather(z, 1, idx)  # noqa: E731
+    cls = torch.as_tensor(PLANT_CLASS, device=dev)[bank.agents_type[sc]]
+    size = bank.agents_size[sc]
+    objs = torch.stack([g(cls), g(lx), g(ly), torch.rad2deg(wrap_angle(g(ag[..., 2]) - yaw[:, None])),
+                        g(torch.hypot(ag[..., 3], ag[..., 4])) * 3.6, g(size[..., 1]), g(size[..., 0])], -1)
+    objs = objs * g(ok)[..., None]                                    # unseen slots: class 0 = PlanT padding
+    if k < N_OBJ:
+        objs = torch.cat([objs, torch.zeros(B, N_OBJ - k, 7, device=dev)], 1)
+    return torch.cat([ego, route, rays, objs.flatten(1)], 1)
+
+
+def split_obs(obs):
+    i = 0
+    out = []
+    for n in (3, 2 * N_ROUTE, N_RAY, 7 * N_OBJ):
+        out.append(obs[:, i:i + n])
+        i += n
+    ego, route, rays, objs = out
+    return ego, route.view(-1, N_ROUTE, 2), rays, objs.view(-1, N_OBJ, 7)
+
+
+# ----------------------------------------------------------------------------- policy
+def plant_cfg(overrides=()):
+    from hydra import compose, initialize_config_dir
+    with initialize_config_dir(config_dir=os.path.join(HERE, "..", "PlanT", "config"), version_base=None):
+        return compose(config_name="config", overrides=["model=PlanTFlow", "model.training.input_bev=False",
+                                                        *overrides])
+
+
+class SimPlanTCondition(nn.Module):
+    """Flat observation -> condition embedding, through PlanT's transformer (see module doc for the token map)."""
+
+    def __init__(self, cfg, cond_dim=256):
+        super().__init__()
+        from model import HFLM, SPEED_LIMIT_SCALE
+        self.v_scale = SPEED_LIMIT_SCALE
+        self.enc = HFLM(cfg.model.network, cfg)
+        self.enc.wp_generator = self.enc.path_generator = self.enc.heads = None   # planning / forecast heads unused
+        E = self.enc.n_embd
+        self.map_emb = nn.Linear(N_RAY, E)                     # the BEV slot
+        self.ego_speed_emb = nn.Linear(1, E)
+        self.dest_emb = nn.Linear(1, E)
+        for m in (self.ego_speed_emb, self.dest_emb):          # zero: a loaded checkpoint starts unchanged
+            nn.init.zeros_(m.weight)
+            nn.init.zeros_(m.bias)
+        n_plan = self.enc.wp_token.shape[0]
+        self.proj = nn.Linear(n_plan * E, cond_dim)
+
+    def forward(self, obs):
+        enc = self.enc
+        ego, route, rays, objs = split_obs(obs)
+        B, E = obs.shape[0], enc.n_embd
+        cls = objs[..., 0].long()
+        emb = None
+        for i in range(len(enc.tok_emb)):
+            m = cls == i
+            if m.any():
+                e = enc.tok_emb[i](objs[m][:, 1:])
+                if emb is None:                                    # dtype of the layer output (bf16 under autocast)
+                    emb = torch.zeros(B, N_OBJ, E, device=obs.device, dtype=e.dtype)
+                emb[m] = e
+        speed = enc.speed_emb(ego[:, 1:2] / self.v_scale) + self.ego_speed_emb(ego[:, 0:1] / self.v_scale)
+        rt = enc.route_emb(route.flatten(1)) + self.dest_emb(ego[:, 2:3] / DEST_FAR)
+        bev = self.map_emb(rays / 30.0)
+        wp = enc.wp_token.expand(B, *enc.wp_token.shape)
+        x = torch.cat([wp, bev[:, None], speed[:, None], rt[:, None], emb], 1)
+        if enc.config_net.get("use_dropout", False):
+            x = enc.drop(x)
+        h = enc.model(inputs_embeds=x).last_hidden_state
+        return self.proj(h[:, :wp.shape[1]].flatten(1))
+
+
+def make_actor(device="cpu", init_ckpt="", std_init=0.1, sample_steps=10):
+    """PolicyFlow ContinuousNormalizingFlow over u (2,), condition = SimPlanTCondition. ``init_ckpt``: a PlanT-Flow
+    Lightning checkpoint (encoder + proj are taken; the old 56-dim flow head is not) or a plantsim checkpoint."""
+    from policyflow_torch.modules import ContinuousNormalizingFlow, FlowMlp
+    cfg = plant_cfg()
+    f = cfg.model.flow
+    flow = FlowMlp(2, emb_dim=f.cond_dim, activations=list(f.activations), hidden_dims=list(f.hidden_dims))
+    actor = ContinuousNormalizingFlow(2, nn_flow=flow, nn_condition=SimPlanTCondition(cfg, f.cond_dim),
+                                      sample_steps=sample_steps, interpolation_type="rectified_flow", device=device)
+    with torch.no_grad():
+        actor.model["variance"]._log_std.fill_(math.log(std_init))
+    if init_ckpt:
+        sd = torch.load(init_ckpt, map_location="cpu", weights_only=False)
+        if "actor" in sd:                                       # ours
+            actor.model.load_state_dict(sd["actor"])
+        else:                                                   # PlanT-Flow Lightning
+            sd = {k[len("model.condition."):]: w for k, w in sd["state_dict"].items()
+                  if k.startswith("model.condition.") and not k.startswith("model.condition.enc.bev_encoder")
+                  and ".enc.heads." not in k and not k.startswith("model.condition.stop")}
+            miss, unexp = actor.model["condition"].load_state_dict(sd, strict=False)
+            new = {"map_emb.weight", "map_emb.bias", "ego_speed_emb.weight", "ego_speed_emb.bias",
+                   "dest_emb.weight", "dest_emb.bias"}
+            assert set(miss) <= new and not unexp, (miss, unexp)
+        actor.update()                                          # model_last <- model
+        actor.model_ema.load_state_dict(actor.model.state_dict())
+    return actor
+
+
+def obs_scale():
+    """Fixed per-dimension scale of the observation (ego 15 m/s, 100 m; route 20 m; rays 30 m; objects: class 3,
+    position 50 m, yaw 180 deg, speed 50 km/h, size 5 m)."""
+    obj = torch.tensor([3.0, 50.0, 50.0, 180.0, 50.0, 5.0, 5.0])
+    return torch.cat([torch.tensor([15.0, 15.0, DEST_FAR]), torch.full((2 * N_ROUTE,), 20.0),
+                      torch.full((N_RAY,), 30.0), obj.repeat(N_OBJ)])
+
+
+class Critic(nn.Module):
+    """MLP value net on the fixed-scaled observation. Not running normalisation: the far object slots are ~always
+    empty (std ~ 0), so an object appearing there was blown up by the normaliser and the value loss exploded
+    (scaled loss 0.005 -> 0.3 in 3 updates, i.e. MSE ~3000 on returns of order 1)."""
+
+    def __init__(self):
+        super().__init__()
+        from policyflow_torch.modules import Network
+        self.register_buffer("scale", obs_scale())
+        self.net = Network(OBS_DIM, 1, ["elu", "elu", "elu", "linear"], [512, 256, 128], input_normalization=False)
+
+    def forward(self, obs, hidden_state=None):
+        return self.net(obs / self.scale)
+
+
+def make_critic(device="cpu"):
+    return Critic().to(device)
+
+
+# ----------------------------------------------------------------------------- reward terms (DriveRL A.4)
+def offroad_penalty(v):
+    """-2 (paper) x speed scale 1 + 5 tanh(2 clamp(v / 40, 0, 1)) (off_road.py:211-217): -2 at rest, ~-5.6 at 10 m/s."""
+    return -2.0 * (1.0 + 5.0 * torch.tanh(2.0 * (v / 40.0).clamp(0.0, 1.0)))
+
+
+def sticky(score, flag, bad_now, mult):
+    """DriveRL's sticky penalty: once ``flag`` is set (a violation on an EARLIER decision of the episode), every
+    later score is multiplied by ``mult``. Returns (score this decision, updated flag)."""
+    return score * torch.where(flag, torch.full_like(score, mult), torch.ones_like(score)), flag | bad_now
+
+
+def comfort_ok(a, lat, jerk, lat_jerk, yaw_rate, yaw_acc):
+    """comfort.py:224-265 gates (nuPlan's ego comfort). NaN derivatives (first decision of an episode) pass."""
+    z = lambda q: torch.nan_to_num(q, nan=0.0)  # noqa: E731
+    jerk, lat_jerk, yaw_acc = z(jerk), z(lat_jerk), z(yaw_acc)
+    return ((a > COMFORT["a_min"]) & (a < COMFORT["a_max"]) & (lat.abs() < COMFORT["lat"])
+            & (jerk.abs() < COMFORT["jerk"]) & (torch.hypot(jerk, lat_jerk) < COMFORT["jerk_mag"])
+            & (yaw_rate.abs() < COMFORT["yaw_rate"]) & (yaw_acc.abs() < COMFORT["yaw_acc"]))
+
+
+def box_points(x, y, yaw, length, width, nl, nw, edge_only):
+    """(B, P, 2) points on an nl x nw grid over an oriented box (its perimeter only with ``edge_only``)."""
+    fl = torch.linspace(-0.5, 0.5, nl, device=x.device)
+    fw = torch.linspace(-0.5, 0.5, nw, device=x.device)
+    gl, gw = torch.meshgrid(fl, fw, indexing="ij")
+    keep = ((gl.abs() == 0.5) | (gw.abs() == 0.5)) if edge_only else torch.ones_like(gl, dtype=torch.bool)
+    gl, gw = gl[keep], gw[keep]
+    px, py = gl[None] * length[:, None], gw[None] * width[:, None]
+    c, s = torch.cos(yaw)[:, None], torch.sin(yaw)[:, None]
+    return x[:, None] + c * px - s * py, y[:, None] + s * px + c * py
+
+
+def time_to_collision(env, ag, av, fault_now):
+    """nuplan_ttc.py: ego (v along its heading) and every valid agent (its vx, vy) at constant velocity, 0.1 s steps
+    up to 3 s; ttc = first overlap. Agents behind the ego (cos bearing < cos 150 deg) and agents in contact now are
+    ignored; 0 when the ego is in an at-fault collision now; inf when nothing overlaps within 3 s."""
+    b, sc = env.bank, env.sc
+    ts = torch.arange(1, round(TTC_HORIZON / TTC_DT) + 1, device=env.device, dtype=torch.float32) * TTC_DT
+    c, s = torch.cos(env.yaw), torch.sin(env.yaw)
+    el, ew = b.ego_size[sc, 0][:, None], b.ego_size[sc, 1][:, None]
+    al, aw = b.agents_size[sc, :, 0], b.agents_size[sc, :, 1]
+    dx, dy = ag[..., 0] - env.x[:, None], ag[..., 1] - env.y[:, None]
+    front = dx * c[:, None] + dy * s[:, None] >= math.cos(math.radians(150.0)) * torch.hypot(dx, dy)
+    now = obb_overlap(env.x[:, None], env.y[:, None], env.yaw[:, None], el, ew,
+                      ag[..., 0], ag[..., 1], ag[..., 2], al, aw)
+    cand = av & front & ~now                                                         # (B, A)
+    T3 = lambda q: q[:, None, None]  # noqa: E731   (B,) -> (B, 1, 1)
+    ex, ey = T3(env.x) + T3(env.v * c) * ts, T3(env.y) + T3(env.v * s) * ts         # (B, 1, K)
+    ax = ag[..., 0, None] + ag[..., 3, None] * ts                                    # (B, A, K)
+    ay = ag[..., 1, None] + ag[..., 4, None] * ts
+    ov = obb_overlap(ex, ey, T3(env.yaw), el[..., None], ew[..., None],
+                     ax, ay, ag[..., 2, None], al[..., None], aw[..., None]) & cand[..., None]
+    hit = ov.any(1)                                                                  # (B, K)
+    ttc = torch.where(hit.any(1), ts[hit.float().argmax(1)], torch.full_like(env.v, float("inf")))
+    return torch.where(fault_now, torch.zeros_like(ttc), ttc)
+
+
+# ----------------------------------------------------------------------------- reactive agents (IDM on log paths)
+def _idm_tables(bank):
+    """Per agent: arclength along its own logged path (non-decreasing), speed, and positions / yaw with invalid
+    frames filled from the nearest valid one (path lookups never land on the zeros of absent frames). Cached."""
+    if getattr(bank, "_idm", None) is not None:
+        return bank._idm
+    ag, va = bank.agents, bank.agents_valid                       # (S, A, T, 5), (S, A, T)
+    T = ag.shape[2]
+    pos, yaw = ag[..., :2].clone(), ag[..., 2].clone()
+    for rng in (range(1, T), range(T - 2, -1, -1)):               # forward then backward fill
+        ok = va.clone()
+        for t in rng:
+            src = t - 1 if rng.step > 0 else t + 1
+            fill = ~ok[..., t] & ok[..., src]
+            pos[..., t, :] = torch.where(fill[..., None], pos[..., src, :], pos[..., t, :])
+            yaw[..., t] = torch.where(fill, yaw[..., src], yaw[..., t])
+            ok[..., t] |= fill
+    step = torch.linalg.norm(pos[..., 1:, :] - pos[..., :-1, :], dim=-1) * (va[..., 1:] & va[..., :-1])
+    S = torch.cat([torch.zeros_like(step[..., :1]), step.cumsum(-1)], -1)
+    S = torch.cummax(S, -1).values.contiguous()
+    v = torch.hypot(ag[..., 3], ag[..., 4]) * va
+    movable = (bank.agents_type == 0) & (v.amax(-1) > 0.5)        # vehicles that move in the log
+    bank._idm = dict(S=S, v=v, pos=pos, yaw=yaw, movable=movable)
+    return bank._idm
+
+
+def _path_lookup(tab, sc, s):
+    """Position and heading at arclength s (B, A) along each agent's logged path."""
+    S = tab["S"][sc]                                               # (B, A, T)
+    T = S.shape[-1]
+    i1 = torch.searchsorted(S, s[..., None]).clamp(1, T - 1)
+    i0 = i1 - 1
+    s0, s1 = S.gather(-1, i0)[..., 0], S.gather(-1, i1)[..., 0]
+    w = ((s - s0) / (s1 - s0).clamp(min=1e-6)).clamp(0.0, 1.0)
+    P = tab["pos"][sc]
+    p0 = P.gather(2, i0[..., None].expand(-1, -1, -1, 2))[..., 0, :]
+    p1 = P.gather(2, i1[..., None].expand(-1, -1, -1, 2))[..., 0, :]
+    Y = tab["yaw"][sc]
+    y0, y1 = Y.gather(-1, i0)[..., 0], Y.gather(-1, i1)[..., 0]
+    return p0 + w[..., None] * (p1 - p0), y0 + w * wrap_angle(y1 - y0)
+
+
+class PlantEnv(VecEnv):
+    """minisim VecEnv at 5 Hz with PlanT observations, DriveRL's reward, the action projection, scene-consistent
+    insertion, and (training) random starts, reactive agents and front-vehicle braking. PolicyFlow interface:
+    reset() -> (obs_dict, info), step(u) -> (obs_dict, r (N,), terminated (N,), info) with info["time_outs"] (N,)
+    for the window end (bootstrapped), info["episodes"]."""
+
+    def __init__(self, bank, cfg, num_envs, seed=0, project=True, randomize=False, reactive_frac=0.0, max_start=70,
+                 front_brake=None):
+        self.project = project
+        self.randomize, self.reactive_frac, self.max_start = randomize, reactive_frac, max_start
+        self.front_brake = randomize if front_brake is None else front_brake    # training diversity, not in eval
+        super().__init__(bank, cfg, num_envs=num_envs, auto_reset=False, scenario_ids=None, seed=seed)
+        self.H = (bank.T - 1) / DECISION
+        n, dev = num_envs, self.device
+        A = bank.agents.shape[1]
+        f, nb = (lambda: torch.zeros(n, device=dev)), (lambda *s: torch.zeros(n, *s, dtype=torch.bool, device=dev))
+        self.goal, self.goal_xy = nb(), torch.zeros(n, 2, device=dev)
+        self.goal_s, self.goal_d0, self.phi = f(), f(), f()   # goal arclength on the route, start distance, potential
+        self.interv, self.ret = f(), f()                      # our reward (VecEnv's "return" is minisim's)
+        self.t_start = torch.zeros(n, dtype=torch.long, device=dev)
+        self.reactive = nb()
+        self.comf_bad, self.ttc_bad = nb(), nb()               # sticky flags
+        self.prev = {k: torch.full((n,), float("nan"), device=dev) for k in ("a", "lat", "yaw_rate")}
+        self.released, self.brk_cand, self.brk_on = nb(A), nb(A), nb(A)
+        self.idm_s, self.idm_v = torch.zeros(n, A, device=dev), torch.zeros(n, A, device=dev)
+        self.tab = _idm_tables(bank) if (reactive_frac > 0 or self.front_brake) else None
+        self.rng = torch.Generator(device="cpu").manual_seed(seed + 7)
+        self.last_q = {}
+        self._place(torch.arange(n, device=dev), self.sc.clone())
+
+    # --- placement: start step, goal, reactive flag, braking candidates, insertion mask
+    def _place(self, env_idx, sc):
+        super()._place(env_idx, sc)
+        if not hasattr(self, "rng"):                          # VecEnv.__init__ places before our buffers exist
+            return
+        b, k, dev = self.bank, int(env_idx.numel()), self.device
+        rand = lambda *s: torch.rand(*s, generator=self.rng).to(dev)  # noqa: E731
+        t0 = torch.zeros(k, dtype=torch.long, device=dev)
+        if self.randomize:                                    # scene sampling: start in the first 7 s, no noise
+            t0 = torch.randint(0, self.max_start + 1, (k,), generator=self.rng).to(dev)
+            L = b.ego_log[sc, t0]
+            self.t[env_idx] = t0
+            self.x[env_idx], self.y[env_idx], self.yaw[env_idx], self.v[env_idx] = L.unbind(-1)
+            self.s[env_idx] = self.s0[env_idx] = b.ego_s[sc, t0]
+            self.lat[env_idx] = b.ego_lat[sc, t0]
+        self.t_start[env_idx] = t0
+        # goal (A.3): the expert's logged position at tau in (t0, T-1], P(tau) ~ tau - t0 + 1
+        tau = torch.arange(b.T, device=dev)[None]
+        w = ((tau - t0[:, None] + 1) * (tau > t0[:, None])).float()
+        tg = torch.multinomial(w.cpu(), 1, generator=self.rng)[:, 0].to(dev)
+        self.goal_xy[env_idx] = b.ego_log[sc, tg, :2]
+        self.goal_s[env_idx] = b.ego_s[sc, tg]
+        self.goal_d0[env_idx] = (b.ego_s[sc, tg] - self.s[env_idx]).clamp(min=5.0)
+        self.phi[env_idx] = -((self.goal_s[env_idx] - self.s[env_idx]).clamp(min=0.0) / self.goal_d0[env_idx])
+        self.goal[env_idx] = False
+        self.interv[env_idx] = 0.0
+        self.ret[env_idx] = 0.0
+        self.comf_bad[env_idx] = False
+        self.ttc_bad[env_idx] = False
+        for v in self.prev.values():
+            v[env_idx] = float("nan")
+        self.reactive[env_idx] = rand(k) < self.reactive_frac
+        A = b.agents.shape[1]
+        ar = torch.arange(A, device=dev)[None]
+        present = b.agents_valid[sc[:, None], ar, t0[:, None]]              # (k, A)
+        self.released[env_idx] = present                                      # the rest waits for insertion
+        self.brk_on[env_idx] = False
+        self.brk_cand[env_idx] = False
+        if self.tab is not None:
+            self.idm_s[env_idx] = self.tab["S"][sc[:, None], ar, t0[:, None]]
+            self.idm_v[env_idx] = self.tab["v"][sc[:, None], ar, t0[:, None]]
+        if self.front_brake:                                  # vehicles in a 3 m corridor ahead of the ego
+            ag = b.agents[sc[:, None], ar, t0[:, None]]
+            c, s = torch.cos(self.yaw[env_idx])[:, None], torch.sin(self.yaw[env_idx])[:, None]
+            dx, dy = ag[..., 0] - self.x[env_idx, None], ag[..., 1] - self.y[env_idx, None]
+            lx, ly = dx * c + dy * s, -dx * s + dy * c
+            ahead = present & (b.agents_type[sc] == 0) & (lx > 0) & (ly.abs() < BRAKE_LAT)
+            self.brk_cand[env_idx] = ahead & (rand(k, A) < BRAKE_CAND)
+
+    # --- agents: log, IDM on their own logged paths (reactive envs), braking override; insertion gate
+    def _live_mask(self):
+        """Agents driven by (idm_s, idm_v) along their logged path instead of the log."""
+        return (self.reactive[:, None] & self.tab["movable"][self.sc]) | self.brk_on
+
+    def agent_state(self):
+        ag, av = logged_agents(self.bank, self.sc, self.t)
+        if not hasattr(self, "released"):
+            return ag, av
+        av = av & self.released
+        if self.tab is None:
+            return ag, av
+        m = self._live_mask()
+        if not bool(m.any()):
+            return ag, av
+        p, yaw = _path_lookup(self.tab, self.sc, self.idm_s)
+        live = torch.stack([p[..., 0], p[..., 1], yaw, self.idm_v * torch.cos(yaw), self.idm_v * torch.sin(yaw)], -1)
+        return torch.where(m[..., None], live, ag), av
+
+    def _release(self):
+        """Scene-consistent insertion (2.1.2): an agent absent at the start step is made valid at the first step
+        where it is in the log, the ego is within 5 m / 0.35 rad of its logged pose, and the agent's box overlaps
+        neither the ego nor a visible agent. (Two agents released on the same step are not tested against each
+        other: logged agents do not overlap.)"""
+        b, sc, t = self.bank, self.sc, self.t
+        _, lv = logged_agents(b, sc, t)
+        new = lv & ~self.released
+        if not bool(new.any()):
+            return
+        L = b.ego_log[sc, t.clamp(max=b.T - 1)]
+        near = (torch.hypot(self.x - L[:, 0], self.y - L[:, 1]) < INSERT_DIST) & \
+            (wrap_angle(self.yaw - L[:, 2]).abs() < INSERT_YAW)
+        new &= near[:, None]
+        if not bool(new.any()):
+            return
+        ag, av = self.agent_state()
+        al, aw = b.agents_size[sc, :, 0], b.agents_size[sc, :, 1]
+        I, J = (lambda q: q[:, :, None]), (lambda q: q[:, None, :])  # noqa: E731
+        hit_ag = (obb_overlap(I(ag[..., 0]), I(ag[..., 1]), I(ag[..., 2]), I(al), I(aw),
+                              J(ag[..., 0]), J(ag[..., 1]), J(ag[..., 2]), J(al), J(aw)) & J(av)).any(-1)
+        hit_ego = obb_overlap(ag[..., 0], ag[..., 1], ag[..., 2], al, aw, self.x[:, None], self.y[:, None],
+                              self.yaw[:, None], b.ego_size[sc, 0][:, None], b.ego_size[sc, 1][:, None])
+        self.released |= new & ~hit_ag & ~hit_ego
+
+    def _trigger_brakes(self):
+        """A.1.2: every decision each candidate starts braking with probability 0.05 (once per episode)."""
+        trig = self.brk_cand & (torch.rand(self.brk_cand.shape, generator=self.rng).to(self.device) < BRAKE_TRIG)
+        ag, av = self.agent_state()
+        trig &= av
+        if not bool(trig.any()):
+            return
+        A = trig.shape[1]
+        ar = torch.arange(A, device=self.device)[None]
+        s_log = self.tab["S"][self.sc[:, None], ar, self.t.clamp(max=self.bank.T - 1)[:, None]]
+        self.idm_s = torch.where(trig & ~self._live_mask(), s_log, self.idm_s)   # replay agents: from the log
+        self.idm_v = torch.where(trig, torch.hypot(ag[..., 3], ag[..., 4]), self.idm_v)
+        self.brk_on |= trig
+        self.brk_cand &= ~trig
+
+    def _idm_advance(self):
+        """IDM / braking agents from step t to t + 1 (before VecEnv.step moves the ego and the clock)."""
+        if self.tab is None or not bool(self._live_mask().any()):
+            return
+        b, sc, dev, P = self.bank, self.sc, self.device, IDM
+        tab, A = self.tab, b.agents.shape[1]
+        ag, av = self.agent_state()
+        ar = torch.arange(A, device=dev)[None]
+        t1 = (self.t + 1).clamp(max=b.T - 1)
+        S1, V1 = tab["S"][sc[:, None], ar, t1[:, None]], tab["v"][sc[:, None], ar, t1[:, None]]
+        # candidates ahead of each agent j: the ego (slot A) and every other valid agent
+        cx = torch.cat([ag[..., 0], self.x[:, None]], 1)
+        cy = torch.cat([ag[..., 1], self.y[:, None]], 1)
+        cyaw = torch.cat([ag[..., 2], self.yaw[:, None]], 1)
+        cv = torch.cat([torch.hypot(ag[..., 3], ag[..., 4]), self.v[:, None]], 1)
+        cl = torch.cat([b.agents_size[sc, :, 0], b.ego_size[sc, 0][:, None]], 1)
+        cw = torch.cat([b.agents_size[sc, :, 1], b.ego_size[sc, 1][:, None]], 1)
+        cok = torch.cat([av, torch.ones_like(av[:, :1])], 1)
+        c, si = torch.cos(ag[..., 2])[..., None], torch.sin(ag[..., 2])[..., None]
+        dx, dy = cx[:, None] - ag[..., 0, None], cy[:, None] - ag[..., 1, None]          # (B, A, A+1)
+        lx, ly = dx * c + dy * si, -dx * si + dy * c
+        rel = wrap_angle(cyaw[:, None] - ag[..., 2, None]).abs()
+        is_ego = torch.zeros_like(cok)
+        is_ego[:, A] = True
+        same_way = (rel < math.pi / 2) | (cv[:, None] < 1.0) | is_ego[:, None]   # oncoming traffic is not a leader
+        not_self = ~torch.eye(A, A + 1, dtype=torch.bool, device=dev)[None]
+        lead = cok[:, None] & not_self & same_way & (lx > 0) & (lx < P["look"]) & \
+            (ly.abs() < (b.agents_size[sc, :, 1, None] + cw[:, None]) / 2 + 0.3)
+        gap = torch.where(lead, lx - (b.agents_size[sc, :, 0, None] + cl[:, None]) / 2, torch.full_like(lx, 1e3))
+        g, k = gap.min(-1)
+        vlead = (cv[:, None] * torch.cos(rel)).gather(-1, k[..., None])[..., 0]
+        v = self.idm_v
+        s_star = P["s_min"] + v * P["headway"] + v * (v - vlead) / (2 * math.sqrt(P["a_max"] * P["b"]))
+        a_int = torch.where(g < 1e3, P["a_max"] * (1 - (s_star.clamp(min=0) / g.clamp(min=0.1)) ** 2),
+                            torch.full_like(g, 1e3))
+        a_trk = (P["kp"] * (S1 - self.idm_s) + P["kv"] * (V1 - v)).clamp(-6.0, P["a_max"])
+        a = torch.minimum(a_trk, a_int).clamp(-8.0, 3.0)
+        a = torch.where(self.brk_on, torch.full_like(a, -BRAKE_DECEL), a)       # A.1.2: -10 m/s^2 until stopped
+        v2 = (v + a * self.cfg.dt).clamp(0.0, 30.0)
+        s2 = (self.idm_s + 0.5 * (v + v2) * self.cfg.dt).minimum(tab["S"][sc][..., -1])
+        m = self._live_mask()
+        spawn = av.logical_not() & b.agents_valid[sc[:, None], ar, t1[:, None]]   # (re)appears in the log
+        self.idm_s = torch.where(m & ~spawn, s2, S1)
+        self.idm_v = torch.where(m & ~spawn, v2, V1)
+        self.brk_on &= ~spawn & (v2 > 0)                      # stopped -> back to its provider (log or IDM)
+
+    # --- PolicyFlow API
+    def reset(self, ids=None):
+        ids = self._sample(self.num_envs) if ids is None else torch.as_tensor(ids, device=self.device)
+        super().reset(ids)
+        z = torch.zeros(self.num_envs, device=self.device)
+        return self._obs_dict(), {"time_outs": z}
+
+    def _obs_dict(self):
+        o = plant_obs(self.bank, self.sc, self.x, self.y, self.yaw, self.v, self.s, self.t, agents=self.agent_state())
+        return {"actor_observations": o, "critic_observations": o}
+
+    def step(self, u):
+        dev = self.device
+        u = torch.as_tensor(u, dtype=torch.float32, device=dev).clamp(-1.0, 1.0)
+        u_exec = project_action(self, u) if self.project else u          # safety layer: not in the reward
+        self.interv += ((u_exec - u).abs().sum(1) > 1e-3).float()
+        if self.front_brake:
+            self._trigger_brakes()
+
+        f0 = {k: v.clone() for k, v in self.flag.items()}
+        v0, yaw0 = self.v.clone(), self.yaw.clone()
+        done = torch.zeros(self.num_envs, dtype=torch.bool, device=dev)
+        coll = torch.zeros_like(done)
+        reach = torch.zeros_like(done)
+        for _ in range(DECISION):
+            c0 = self.flag["collision"].clone()
+            self._idm_advance()
+            _, _, d, _ = VecEnv.step(self, u_exec)
+            done |= d
+            coll |= self.flag["collision"] & ~c0          # any new contact, also when stopped / not our fault (user)
+            self._release()
+            reach |= torch.hypot(self.x - self.goal_xy[:, 0], self.y - self.goal_xy[:, 1]) < GOAL_RADIUS
+        fault = self.flag["at_fault"] & ~f0["at_fault"]
+        coll |= fault                                         # an at-fault contact is a collision (v >= stop speed)
+        off = self.flag["offroad"] & ~f0["offroad"]
+        terminated = coll | off
+        h = W_COLL * coll.float() + offroad_penalty(self.v) * off.float()
+        soft = self._quality(u_exec, v0, yaw0, fault)
+        pay = reach & ~self.goal
+        self.goal |= pay
+        # goal-distance shaping (ours, user): potential = -(route distance left to the goal) / (distance at start);
+        # the increments sum to W_GOALDIST at arrival, nothing after it
+        phi = torch.where(self.goal, torch.zeros_like(self.phi),
+                          -((self.goal_s - self.s).clamp(min=0.0) / self.goal_d0))
+        shaping = W_GOALDIST * (phi - self.phi)
+        self.phi = phi
+        r = torch.where(terminated, h, W_GOAL * pay.float() + soft + shaping)   # hard step: h only
+        self.ret += r
+        done |= terminated
+        timeout = done & ~terminated
+
+        info = {"time_outs": timeout.float()}
+        if bool(done.any()):
+            idx = done.nonzero(as_tuple=True)[0]
+            ep = self._episode(idx)
+            ep["interventions"] = self.interv[idx] / self.H
+            ep["goal"] = self.goal[idx].float()
+            ep["return"] = self.ret[idx].clone()
+            ep["reactive"] = self.reactive[idx].float()
+            info["episodes"] = ep
+            self._place(idx, self._sample(int(idx.numel())))
+        return self._obs_dict(), r, terminated, info
+
+    def _quality(self, u, v0, yaw0, fault):
+        """(1/H) prod_k q_k over the decision just executed; per-term scores kept in self.last_q."""
+        b, sc, v = self.bank, self.sc, self.v
+        el, ew = b.ego_size[sc, 0], b.ego_size[sc, 1]
+        q = {"overspeed": (1.0 - (v - b.speed_limit[sc]) / OVERSPEED_TOL).clamp(0.0, 1.0)}   # center_line.py:605
+        # cross-lane (off_road.py:218): the ego box touches a solid lane marking (raster bit 2), 0.35 m grid
+        bx, by = box_points(self.x, self.y, self.yaw, el - 2 * CROSS_SHRINK, ew - 2 * CROSS_SHRINK, 15, 7, edge_only=False)
+        cross = drivable_at(b, sc, bx, by, bit=2).any(-1)
+        q["cross_lane"] = torch.where(cross, torch.full_like(v, Q_CROSS), torch.ones_like(v))
+        d = self.lat.abs()                                    # centre_line.py:290-308, 1 while crossing a lane
+        q_c = 1.0 - (1.0 - CENTER_MIN) * (d / (d + D_LANE - ew / 2).clamp(min=1e-3)).clamp(0.0, 1.0)
+        q["centerline"] = torch.where(cross, torch.ones_like(v), q_c)
+        # curb (center_line.py:269-287): the box grown by 0.7 m has a perimeter point off the drivable area
+        bx, by = box_points(self.x, self.y, self.yaw, el + 2 * CURB_MARGIN, ew + 2 * CURB_MARGIN, 9, 5, edge_only=True)
+        near_curb = ~drivable_at(b, sc, bx, by).all(-1)
+        q["curb"] = torch.where(near_curb, 0.5 * (1.0 - 0.7 * (v / 11.11).sqrt()).clamp(0.3, 1.0), torch.ones_like(v))
+        # comfort (comfort.py:224-265, 172-186) on the executed motion, finite differences over the 0.2 s decision
+        # (the reference smooths with a Savitzky-Golay filter over the history first; skipped here)
+        dtd = DECISION * self.cfg.dt
+        acc = (v - v0) / dtd
+        yaw_rate = wrap_angle(self.yaw - yaw0) / dtd
+        lat = 0.5 * (v + v0) * yaw_rate                       # v^2 kappa
+        p = self.prev
+        ok = comfort_ok(acc, lat, (acc - p["a"]) / dtd, (lat - p["lat"]) / dtd, yaw_rate,
+                        (yaw_rate - p["yaw_rate"]) / dtd)
+        self.prev = {"a": acc, "lat": lat, "yaw_rate": yaw_rate}
+        q["comfort"], self.comf_bad = sticky(torch.where(ok, torch.ones_like(v), torch.full_like(v, Q_COMFORT)),
+                                             self.comf_bad, ~ok, STICKY_COMFORT)
+        ag, av = self.agent_state()                           # ttc (nuplan_ttc.py)
+        ttc = time_to_collision(self, ag, av, fault)
+        q["ttc"], self.ttc_bad = sticky(((ttc - TTC_MIN) / (TTC_HORIZON - TTC_MIN)).clamp(0.0, 1.0),
+                                        self.ttc_bad, ttc <= TTC_MIN, STICKY_TTC)
+        self.last_q = q
+        return torch.stack(list(q.values())).prod(0) / self.H
+
+
+def corridor(env, ahead=60):
+    """Nearest object in the ego's corridor ALONG THE ROUTE (a straight corridor caught oncoming traffic in
+    curves and braked for it): (gap [m], closing speed [m/s]), and the nearest pedestrian's surface distance [m]."""
+    b, sc = env.bank, env.sc
+    ag, ok = env.agent_state()
+    ss = env.s[:, None] + torch.arange(ahead + 2, device=env.device, dtype=torch.float32)[None]   # 1 m apart
+    px, py = route_points(b, sc, ss)                                                          # (B, K)
+    d2 = (ag[..., 0, None] - px[:, None]) ** 2 + (ag[..., 1, None] - py[:, None]) ** 2         # (B, A, K)
+    dmin, j = d2[..., :-1].min(-1)
+    tx = (px[:, 1:] - px[:, :-1]).gather(1, j)                                                # route tangent there
+    ty = (py[:, 1:] - py[:, :-1]).gather(1, j)
+    vlong = (ag[..., 3] * tx + ag[..., 4] * ty) / torch.hypot(tx, ty).clamp(min=1e-6)
+    el, ew = b.ego_size[sc, 0][:, None], b.ego_size[sc, 1][:, None]
+    al, aw = b.agents_size[sc, :, 0], b.agents_size[sc, :, 1]
+    ped = b.agents_type[sc] == 1
+    half = (ew + aw) / 2 + 0.3 + 1.0 * ped.float()                 # walkers may step in: wider corridor
+    gap = j.float() - (el + al) / 2
+    # oncoming traffic (moving against the route) is not something to stop for: the corridor clips it in curves
+    # lateral test relative to the EGO's lateral offset, not the route centre: while overtaking (ego in the next lane)
+    # a car parked on the route must not count as "ahead", or the projection brakes the pass
+    px0, py0 = px.gather(1, j), py.gather(1, j)
+    side = (tx * (ag[..., 1] - py0) - ty * (ag[..., 0] - px0)) / torch.hypot(tx, ty).clamp(min=1e-6)   # + = left
+    inside = ok & ((side - env.lat[:, None]).abs() < half) & (dmin.sqrt() < half + 6.0) & (j > 0) & (j < ahead) \
+        & (vlong > -1.0)
+    gap = torch.where(inside, gap, torch.full_like(gap, 1e3))
+    k = gap.argmin(1, keepdim=True)
+    g = gap.gather(1, k)[:, 0]
+    closing = (env.v - vlong.gather(1, k)[:, 0]) * (g < 1e3).float()
+    wd = torch.where(ok & ped, torch.hypot(ag[..., 0] - env.x[:, None], ag[..., 1] - env.y[:, None]) - (el + al) / 2,
+                     torch.full_like(gap, 1e3)).min(1).values
+    return (g, closing), wd
+
+
+def project_action(env, u, ttc_max=2.0, margin=1.0):   # binds on 0.3 % of logged expert decisions
+    """Rule-based safety projection of the normalised action: the acceleration is capped by the stopping distance
+    to the nearest object in the route corridor when time to collision < ttc_max. Curvature is left alone
+    (a drivable-arc check swerved into other cars; off-road is penalised and ends the episode instead)."""
+    acfg = env.cfg.action
+    a = u[:, 0] * acfg.accel_scale
+    (gap, closing), _ = corridor(env)
+    need = (closing > 0.1) & (gap / closing.clamp(min=0.1) < ttc_max)
+    a_cap = -closing ** 2 / (2 * (gap - margin).clamp(min=0.3))
+    a = torch.where(need, a.minimum(a_cap.clamp(min=-acfg.accel_scale)), a)
+    return torch.stack([a / acfg.accel_scale, u[:, 1]], 1).clamp(-1.0, 1.0)
+
+
+def expert_u(bank, sc, t, cfg):
+    """The expert's normalised action over the decision starting at step t (mean of its DECISION steps)."""
+    scale = torch.tensor([cfg.action.accel_scale, cfg.action.curv_scale], device=sc.device)
+    acts = torch.stack([bank.expert_act[sc, (t + i).clamp(max=bank.T - 1)] for i in range(DECISION)]).mean(0)
+    return (acts / scale).clamp(-1.0, 1.0)
+
+
+def logged_obs(bank, sc, t):
+    """Observation at the logged ego state (BC inputs)."""
+    L = bank.ego_log[sc, t]
+    return plant_obs(bank, sc, L[:, 0], L[:, 1], L[:, 2], L[:, 3], bank.ego_s[sc, t], t)
+
+
+# ----------------------------------------------------------------------------- closed-loop evaluation
+@torch.no_grad()
+def evaluate(actor, bank, cfg, ids, project=True, batch=256, reactive=False):
+    """Deterministic closed loop (flow x0 = 0) from the logged start; mean episode metrics. ``reactive``: every
+    moving vehicle is an IDM agent (else log replay)."""
+    actor.eval()
+    out = {}
+    ids = torch.as_tensor(ids, device=bank.route.device)
+    for a in range(0, len(ids), batch):
+        sub = ids[a:a + batch]
+        env = PlantEnv(bank, cfg, num_envs=len(sub), project=project, reactive_frac=1.0 if reactive else 0.0)
+        obs, _ = env.reset(sub)
+        alive = torch.ones(len(sub), dtype=torch.bool, device=env.device)
+        while bool(alive.any()):
+            x0 = torch.zeros(len(sub), 2, device=env.device)
+            u, _ = actor.sample(x0, obs["actor_observations"], n_samples=len(sub))
+            obs, _, _, info = env.step(u)
+            if "episodes" in info:
+                ep = info["episodes"]
+                first = alive[ep["env_index"]]
+                for k in ("score", "at_fault", "offroad", "collision", "progress_ratio", "interventions", "goal"):
+                    out.setdefault(k, []).append(ep[k][first].cpu())
+                alive[ep["env_index"][first]] = False
+    actor.train()
+    return {k: float(torch.cat(v).mean()) for k, v in out.items()}
+
+
+def route_split(tokens, val_frac=0.05):
+    """Train / val scenario indices, split by CARLA route (windows of one route overlap by 5 s)."""
+    import zlib
+    val = [i for i, t in enumerate(tokens) if zlib.crc32(t.rsplit("__", 1)[0].encode()) % 1000 < val_frac * 1000]
+    vs = set(val)
+    return [i for i in range(len(tokens)) if i not in vs], val
+
+
+def moving_ids(bank, ids, min_travel=5.0, keep_still=0.0, seed=0):
+    """``ids`` restricted to windows where the expert drives >= min_travel m (28 % of the CARLA windows are
+    queues / stuck routes where it moves < 1 m: they make progress ratios noise), plus a ``keep_still``
+    fraction of the others (waiting is a behaviour too)."""
+    ids = torch.as_tensor(ids)
+    travel = (bank.expert_s_end - bank.ego_s[:, 0]).cpu()[ids]
+    g = torch.Generator().manual_seed(seed)
+    keep = (travel >= min_travel) | (torch.rand(len(ids), generator=g) < keep_still)
+    return ids[keep].tolist()
+
+
+def no_dropout(module):
+    """RL: PolicyFlow's ratio compares the training model with its frozen eval copy (model_last). PlanT's dropout
+    (embedding 0.1, BERT hidden / attention 0.1) made the two differ with identical weights: KL 1.5-4 per update
+    at lr ~0. -> every dropout off."""
+    for m in module.modules():
+        if isinstance(m, nn.Dropout):
+            m.p = 0.0
+        if hasattr(m, "dropout_prob"):          # BERT SDPA attention keeps its rate as a float
+            m.dropout_prob = 0.0
+    return module
+
+
+def select_tokens(data_dir, sources="plant", limit=0):
+    """Scenario tokens to load. sources="plant": only windows from the PlanT 2.0 HF dataset (our own walkers_v1
+    routes are dropped by route-folder name); "all": both."""
+    import glob
+    from minisim.data import scenario_files
+    toks = sorted(scenario_files(data_dir))
+    if sources == "plant":   # by route folder: walkers_v1 also has an "Accident" folder, not only "batches"
+        ours = {os.path.basename(d) for d in glob.glob(os.path.join(HERE, "..", "datasets", "walkers_v1", "data", "*", "*"))}
+        assert ours, "walkers_v1 route folders not found"
+        toks = [t for t in toks if t.split("__")[1] not in ours]
+    return toks[:limit] if limit else toks

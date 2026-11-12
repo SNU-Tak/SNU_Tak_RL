@@ -1,2 +1,9 @@
 *__pycache__*
 *.ckpt
+carla/
+results/
+datasets/
+logs/
+PlanT/outputs/
+runs/
+exports/

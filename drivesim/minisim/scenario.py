@@ -1,0 +1,159 @@
+"""The scenario file format, and the preprocessing every scenario needs before it can be stepped.
+
+A scenario is one ``.npz`` file, written either by ``scripts/make_synth.py`` or by
+``scripts/extract_nuplan.py``. The arrays are plain and unpickled, so a file can be inspected with
+``numpy.load`` alone:
+
+    meta           0-d str   JSON: token, scenario_type, dt, T, road_key
+    ego            (T, 4)    x, y, yaw, v of the logged ego, at the box centre
+    ego_size       (2,)      length, width
+    route          (P, 2)    the route the expert followed (a lane centreline, lane change included);
+                             CARLA: the planner route (route_original), not the driven path
+    expert_path    (P2, 2)   CARLA only, optional: the smoothed driven path the ego log was rebuilt along
+    agents         (A, T, 5) x, y, yaw, vx, vy of every other agent
+    agents_valid   (A, T)    whether that agent is present at that step
+    agents_size    (A, 2)    length, width
+    agents_type    (A,)      0 vehicle, 1 pedestrian, 2 bicycle, 3 static object
+    lanes          (L, P2, 2) lane centrelines, for drawing
+    lanes_len      (L,)      valid samples per lane
+    drivable       (H, W)    low 2 bits: 0 outside, 1 shoulder, 2 carriageway; + 4: solid lane marking (CARLA)
+    raster_origin  (2,)      world coordinates of pixel (0, 0)
+    raster_res     ()        metres per pixel (0.25)
+
+``road_key`` names the road geometry. Scenarios that share a road share one raster in memory, which
+is what keeps a 1,300-scenario bank small; nuPlan exports give every scenario its own key.
+"""
+import json
+
+import numpy as np
+
+from .geometry import polyline_frame, resample_polyline, wrap_angle
+
+ROUTE_DS = 0.5                  # route samples are 0.5 m apart, so a lookup by arclength is O(1)
+AGENT_TYPES = ("vehicle", "pedestrian", "bicycle", "static")
+
+
+def load_scenario(path):
+    """Read one scenario file into a dict of numpy arrays, with ``meta`` already decoded."""
+    with np.load(path, allow_pickle=False) as z:
+        d = {k: z[k] for k in z.files}
+    d["meta"] = json.loads(str(d["meta"]))
+    return d
+
+
+def save_scenario(path, meta, ego, ego_size, route, agents, agents_valid, agents_size, agents_type,
+                  lanes, lanes_len, drivable, raster_origin, raster_res, **extra):
+    """Write one scenario file. Compressed: the raster is nearly uniform and shrinks by ~50x.
+    ``extra`` arrays are stored as they are (the loader keeps them, ScenarioProc ignores them)."""
+    np.savez_compressed(
+        path,
+        meta=np.array(json.dumps(meta)),
+        ego=ego.astype(np.float32), ego_size=np.asarray(ego_size, np.float32),
+        route=route.astype(np.float32),
+        agents=agents.astype(np.float32), agents_valid=agents_valid.astype(np.bool_),
+        agents_size=agents_size.astype(np.float32), agents_type=agents_type.astype(np.int8),
+        lanes=lanes.astype(np.float32), lanes_len=np.asarray(lanes_len, np.int32),
+        drivable=drivable.astype(np.uint8),
+        raster_origin=np.asarray(raster_origin, np.float32),
+        raster_res=np.asarray(raster_res, np.float32), **extra)
+
+
+def dilate(mask, radius=1):
+    """Grow a mask by ``radius`` pixels. This is the off-road judge's tolerance."""
+    H, W = mask.shape
+    p = np.pad(mask, radius, constant_values=False)
+    out = np.zeros_like(mask)
+    for dy in range(2 * radius + 1):
+        for dx in range(2 * radius + 1):
+            out |= p[dy:dy + H, dx:dx + W]
+    return out
+
+
+class ScenarioProc:
+    """One scenario, preprocessed: route frame, expert actions, the logged ego's progress.
+
+    The expensive parts (the drivable masks) are shared between scenarios with the same
+    ``road_key`` via the ``roads`` cache that ``load_subset`` passes in.
+    """
+
+    def __init__(self, d, cfg, roads=None):
+        self.meta = d["meta"]
+        self.token = self.meta["token"]
+        self.scenario_type = self.meta.get("scenario_type", "?")
+        self.dt = float(self.meta.get("dt", cfg.dt))
+        self.ego_kin = d["ego"].astype(np.float32)
+        self.T = int(self.ego_kin.shape[0])
+        self.ego_size = d["ego_size"].astype(np.float32)
+        self.raster = d["drivable"]
+        self.raster_origin = tuple(float(v) for v in d["raster_origin"])
+        self.raster_res = float(d["raster_res"])
+        self.lanes = d["lanes"] if d["lanes"].size else None
+        self.lanes_len = d["lanes_len"]
+        self.agents = d["agents"].astype(np.float32)
+        self.agents_valid = d["agents_valid"].astype(bool)
+        self.agents_size = d["agents_size"].astype(np.float32)
+        self.agents_type = d["agents_type"].astype(np.int64)
+
+        # drivable masks, shared per road
+        key = self.meta.get("road_key", self.token)
+        if roads is not None and key in roads:
+            self.drivable, self.drivable_tol, self.solid = roads[key]
+        else:
+            drv = (self.raster & 3) >= 1
+            self.drivable, self.drivable_tol = drv, dilate(drv, cfg.offroad_tol_px)
+            self.solid = (self.raster & 4) > 0
+            if roads is not None:
+                roads[key] = (self.drivable, self.drivable_tol, self.solid)
+
+        # route frame, uniformly spaced
+        self.route = resample_polyline(d["route"].astype(np.float64), ROUTE_DS).astype(np.float32)
+        self.route_yaw, self.route_curv = polyline_frame(self.route.astype(np.float64), ROUTE_DS)
+        self.R = int(self.route.shape[0])
+
+        self._expert()
+        self.stats = {"agents_kept": int(self.agents_valid.any(1).sum())}
+
+    # ------------------------------------------------------------------ expert actions
+    def _expert(self):
+        """Invert the motion model on the log; also the logged ego's arclength and lateral offset.
+
+        a_t = (v_{t+1} - v_t) / dt and kappa_t = (psi_{t+1} - psi_t) / d_t.
+        Where the car barely moves, d_t is tiny and the curvature is taken as zero.
+        """
+        x, y, psi, v = (self.ego_kin[:, i].astype(np.float64) for i in range(4))
+        dt = self.dt
+        a = np.zeros(self.T, np.float64)
+        k = np.zeros(self.T, np.float64)
+        a[:-1] = (v[1:] - v[:-1]) / dt
+        d = 0.5 * (v[:-1] + v[1:]) * dt
+        moving = d > 1e-3
+        k[:-1] = np.where(moving, wrap_angle(psi[1:] - psi[:-1]) / np.maximum(d, 1e-9), 0.0)
+        self.expert_act = np.stack([a, k], 1).astype(np.float32)
+
+        s, lat = project_numpy(self.route, x, y)
+        self.ego_s = s.astype(np.float32)
+        self.ego_lat = lat.astype(np.float32)
+        self.s_end = float(self.ego_s[-1])
+
+
+def project_numpy(route, x, y):
+    """Project points onto a polyline; returns arclength and signed lateral offset.
+
+    Only used at load time (once per scenario), so a full search is fine.
+    """
+    seg = np.diff(route, axis=0).astype(np.float64)
+    p0 = route[:-1].astype(np.float64)
+    L2 = np.maximum((seg ** 2).sum(1), 1e-9)
+    s0 = np.arange(len(seg)) * ROUTE_DS
+    wx = x[:, None] - p0[None, :, 0]
+    wy = y[:, None] - p0[None, :, 1]
+    t = np.clip((wx * seg[None, :, 0] + wy * seg[None, :, 1]) / L2[None, :], 0.0, 1.0)
+    qx = p0[None, :, 0] + t * seg[None, :, 0]
+    qy = p0[None, :, 1] + t * seg[None, :, 1]
+    d2 = (x[:, None] - qx) ** 2 + (y[:, None] - qy) ** 2
+    j = d2.argmin(1)
+    i = np.arange(len(x))
+    yaw = np.arctan2(seg[j, 1], seg[j, 0])
+    s = s0[j] + t[i, j] * np.sqrt(L2[j])
+    lat = -(x - qx[i, j]) * np.sin(yaw) + (y - qy[i, j]) * np.cos(yaw)
+    return s, lat

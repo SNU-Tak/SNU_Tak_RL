@@ -219,12 +219,18 @@ class LeaderboardEvaluator(object):
             self.traffic_manager.set_synchronous_mode(False)
             self.traffic_manager.set_hybrid_physics_mode(False)
 
-    def _load_and_wait_for_world(self, args, town):
+    def _load_and_wait_for_world(self, args, town, route_index=0):
         """
         Load a new CARLA world without changing the settings and provide data to CarlaDataProvider
         """
 
-        self.world = self.client.load_world(town, reset_settings=False)
+        # Batched collection runs many routes of one town per server: reuse the loaded map (the slow part on large
+        # maps) instead of reloading it for every route. _cleanup already destroyed all actors and sensors.
+        current = self.client.get_world()
+        if current.get_map().name.split("/")[-1] == town and route_index > 0:
+            self.world = current
+        else:
+            self.world = self.client.load_world(town, reset_settings=False)
 
         # Large Map settings are always reset, for some reason
         settings = self.world.get_settings()
@@ -239,10 +245,12 @@ class LeaderboardEvaluator(object):
         CarlaDataProvider.set_random_seed(args.traffic_manager_seed)
 
         # This must be here so that all route repetitions use the same 'unmodified' seed
-        self.traffic_manager.set_random_device_seed(args.traffic_manager_seed)
-        np.random.seed(args.traffic_manager_seed)
-        random.seed(args.traffic_manager_seed)
-        torch.manual_seed(args.traffic_manager_seed)
+        # + route_index: routes batched in one routes file must not all get the same random walkers / speed limits
+        seed = args.traffic_manager_seed + route_index
+        self.traffic_manager.set_random_device_seed(seed)
+        np.random.seed(seed)
+        random.seed(seed)
+        torch.manual_seed(seed)
 
         # Wait for the world to be ready
         self.world.tick()
@@ -285,7 +293,7 @@ class LeaderboardEvaluator(object):
 
         # Load the world and the scenario
         try:
-            self._load_and_wait_for_world(args, config.town)
+            self._load_and_wait_for_world(args, config.town, config.index)
             self.route_scenario = RouteScenario(world=self.world, config=config, debug_mode=args.debug)
             self.statistics_manager.set_scenario(self.route_scenario)
 
