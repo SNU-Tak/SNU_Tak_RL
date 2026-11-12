@@ -1,147 +1,86 @@
+# SNU 로보택시 주행 정책 학습 (PlanT 2.0 기반)
 
-# PlanT 2.0: Exposing Biases and Structural Flaws in Closed-Loop Driving
-PlanT 2.0 is a lightweight, object-centric planning transformer for CARLA that enables controlled analysis of failure modes while achieving strong closed-loop performance on CARLA Leaderboard 2.0 benchmarks.
-<p align="center">
-  <h3 align="center">
-    <a href="https://simonger.github.io/plant2/">Project Page</a> | 
-    <a href="https://arxiv.org/abs/2511.07292">Paper</a> | 
-    <a href="https://huggingface.co/datasets/SimonGer/PlanT2_Dataset">Dataset</a> | 
-    <a href="https://huggingface.co/SimonGer/PlanT2">Model</a>
-  </h3>
-</p>
+SNU 관악 캠퍼스(윗공대–아랫공대) 로보택시의 주행 정책을 학습하는 저장소입니다.
+[PlanT 2.0](https://github.com/autonomousvision/plant2)을 기반으로 하며, 원본 사용법은 [README_PlanT2.md](README_PlanT2.md)에 있습니다.
 
-<p align="center">
-  <img src="assets/Accident.gif" alt="Accident" width="32%">
-  <img src="assets/Construction.gif" alt="Construction" width="32%">
-  <img src="assets/Parking.gif" alt="Parking" width="32%">
-</p>
+## 구성
+- **정책:** PlanT 2.0 객체 토큰 인코더(BERT-medium) + PolicyFlow 흐름 헤드. 5 Hz로 제어 (가속도 a, 곡률 κ)를 출력합니다.
+- **차량:** zoox 3.63 × 1.90 m, 대칭 4륜 조향 가정 (최대 곡률 0.46 1/m).
+- **시뮬레이터:** `drivesim/minisim`. CARLA 로그로 만든 배치 운동학 시뮬레이터이며 GPU에서 수백 개 환경을 돌립니다.
+- **학습:** BC(모방) → RL(PolicyFlow PPO, DriveRL 논문 보상 + 목표 거리 셰이핑 + 모든 충돌 벌점).
+- **인지:** GT 박스, 가림 없음 (PlanT MAP 트랙과 같음).
 
-## Highlights
-- Object-centric input representation that can be perturbed for systematic analysis.
-- Upgrades for CARLA Leaderboard 2.0 scenarios.
-- State-of-the-art results on Longest6 v2, Bench2Drive, and CARLA validation routes.
-- Open-sourced code, models, and dataset for reproducibility.
+| 경로 | 내용 |
+|---|---|
+| `drivesim/plantsim.py` | 관측(PlanT 토큰), 정책, 보상, 안전 투영, 5 Hz 환경 |
+| `drivesim/train_bc.py`, `drivesim/train_rl.py` | BC / RL 학습 |
+| `drivesim/run_sim_pipeline.sh` | BC → RL 한 번에 |
+| `drivesim/test_plantsim.py` | CPU 자체 점검 |
+| `drivesim/eval_clean.py`, `drivesim/render_plant.py` | 평가 / 주행 영상 |
+| `drivesim/rl_watchdog.sh` | RL 발산 감시 (value loss, KL) |
+| `drivesim/minisim/` | 시뮬레이터. `scripts/extract_carla.py`는 CARLA 로그를 시나리오 창으로 변환 |
+| `third_party/policyflow/` | PolicyFlow 복사본 (EWMA PPO, BC 참조 KL 등 수정 포함, `ORIGIN.txt` 참고) |
+| `PlanT/` | PlanT 2.0 (+ PlanT-Flow 모델 `flow_model.py`, `config/model/PlanTFlow.yaml`) |
+| `reports/training/` | 라운드별 결과와 분석 (`ITERATION_LOG.md`, `ROUND7_RESULTS.md`) |
+| `README_PlanT2.md` | PlanT 2.0 원본 README (CARLA 평가, PlanT 학습, 데이터 수집) |
+| `ASSETS.md` | git에 없는 데이터·체크포인트의 Drive 링크 |
 
-## Contents
-- [Installation](#installation)
-- [Quick start inference](#quick-start-inference)
-- [Evaluation at scale](#evaluation-at-scale)
-- [Training](#training)
-- [Dataset](#dataset)
-- [Project structure](#project-structure)
-- [Citation](#citation)
-- [Acknowledgments](#acknowledgments)
-
-## Installation
+## 설치 (Ubuntu, Python 3.10, CUDA GPU)
 ```bash
-# 1. Clone this repository
-git clone https://github.com/autonomousvision/plant2.git
-cd plant2
-
-# 2. Setup CARLA (skip if you already have a compatible install)
-chmod +x setup_carla.sh
-./setup_carla.sh
-
-# 3. Setup environment
-conda env create -f environment.yml
-conda activate plant2
+git clone https://github.com/Yong-m/SNU_Tak.git plant2 && cd plant2
+conda create -n plant2 python=3.10 -y && conda activate plant2
+pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124
+pip install -r drivesim/requirements-train.txt
+pip install -e third_party/policyflow
+export PLANT2_ROOT=$PWD        # PlanT/lit_train.py만 사용 (PlanT-Flow 인코더를 직접 학습할 때)
 ```
+- BERT 설정(`prajjwal1/bert-medium`)은 처음 실행할 때 Hugging Face에서 받습니다. 인터넷 연결이 필요합니다.
+- CPU만 쓰는 환경이면 `--index-url https://download.pytorch.org/whl/cpu`로 torch를 설치하세요. 자체 점검과 시각화는 CPU로도 됩니다.
+- CARLA 평가와 데이터 수집에는 CARLA 0.9.15와 원본 README의 설치(`setup_carla.sh`, `environment.yml`)가 추가로 필요합니다.
 
-## Quick start inference
-You can test the performance of the [pretrained models](https://huggingface.co/SimonGer/PlanT2) using the CARLA leaderboard evaluator.
+## 데이터와 체크포인트
+[ASSETS.md](ASSETS.md)의 Drive 링크에서 받아 저장소 루트에서 풉니다.
+- BC부터 학습: `plant2_sim_v3.tar`, `plant2_init.tar`
+- RL만, 또는 평가와 시각화: `plant2_sim_v3.tar`, `plant2_sim_v3_ckpt.tar`
 
-Set the environment variables:
+## 실행
 ```bash
-export CARLA_ROOT=/path/to/CARLA
-export WORK_DIR=/path/to/plant2
-export SCENARIO_RUNNER_ROOT=$WORK_DIR/scenario_runner_autopilot
-export LEADERBOARD_ROOT=$WORK_DIR/leaderboard_autopilot
-export PYTHONPATH=$CARLA_ROOT/PythonAPI/carla:$LEADERBOARD_ROOT:$SCENARIO_RUNNER_ROOT:$WORK_DIR/PlanT:$WORK_DIR/carla_garage
+cd drivesim
+# 1) 자체 점검 (CPU, 몇 분). 마지막 줄이 "plantsim self-check OK"이면 정상
+CUDA_VISIBLE_DEVICES="" python test_plantsim.py ../datasets/sim_v3 ../runs/PlanTFlow_s1_1016_1354/last.ckpt 96
 
-# Required by PlanT/PlanT_agent.py
-export PLANT_CHECKPOINT=/path/to/checkpoint.ckpt
-export PLANT_VIZ=/path/to/viz_outputs  # set to empty string to disable
+# 2) BC → RL (결과: ../runs/<이름>/{bc,rl})
+./run_sim_pipeline.sh my_run                          # BC 6만 스텝 + RL 900회
+SKIP_BC=1 ./run_sim_pipeline.sh sim_v3                # 받은 BC(runs/sim_v3/bc/last.pt)에서 RL만
+
+# 3) 발산 감시 (다른 터미널, 선택)
+./rl_watchdog.sh ../runs/my_run/rl/log.jsonl 120
+
+# 4) 주행 영상 (BC vs RL 나란히, 반응 차량)
+CUDA_VISIBLE_DEVICES="" python render_plant.py --data ../datasets/sim_v3 \
+    --ckpt BC=../runs/sim_v3/bc/last.pt --ckpt RL=../runs/sim_v3/rl8/last.pt --out ../runs/sim_v3/videos
 ```
+- 측정 환경: RTX 3090 Ti 24 GB, RAM 62 GB. RL(512 환경 × 32 결정) 900회에 약 3.5~4시간 걸렸습니다.
+- `run_sim_pipeline.sh`는 RAM 상한(`MEM`, 기본 30G)을 `systemd-run --user`로 겁니다. systemd가 없으면 스크립트의 `CAP`을 비우세요.
+- 환경 변수: `BC_STEPS`, `RL_ITERS`, `ENVS`, `ROLLOUTS`, `DATA`, `INIT`, `PY`.
+- RL은 매 라운드 BC 체크포인트에서 새로 시작합니다. 이전 RL 체크포인트를 이어 쓰지 않습니다.
 
-Then start CARLA and run the evaluator:
-```bash
-# Terminal 1
-$CARLA_ROOT/CarlaUE4.sh
+## 좌표계 주의
+CARLA는 왼손 좌표계(ego 기준 x 앞, y 오른쪽)이고 데이터는 우측 통행입니다. 시각화는 CARLA 화면과 같게 y축을 뒤집어 그립니다.
+ROS(map, 오른손 좌표계)와 연결할 때는 y와 yaw 부호를 바꿔야 합니다.
 
-# Terminal 2
-python leaderboard_autopilot/leaderboard/leaderboard_evaluator_local.py \
-  --routes=leaderboard/data/longest6_split/longest6_00.xml \
-  --track=[SENSORS if B2D else MAP] \
-  --agent=PlanT/PlanT_agent.py \
-  --checkpoint=results.json \
-  --timeout=300
-```
+## 결과와 진행 상황
+라운드 7 (검증 창 273개, 안전 투영 켬):
 
-## Evaluation at scale
-For SLURM-based evaluation of a benchmark, use `PlanT/plant_evaluate.py`. It generates per-route job scripts and handles retries.
+| 정책 | 조건 | 점수 | 과실 충돌 | 전체 충돌 | 오프로드 | 진행률 | 목표 도달 |
+|---|---|---|---|---|---|---|---|
+| BC 6만 | 로그 재생 | 0.857 | 3.3 % | 13.2 % | 1.8 % | 0.90 | 85 % |
+| BC 6만 | 반응 차량 | 0.790 | 7.0 % | 10.3 % | 2.6 % | 0.86 | 77 % |
+| RL 900 | 로그 재생 | 0.818 | 2.6 % | 18.3 % | 0.0 % | 0.84 | 76 % |
+| RL 900 | 반응 차량 | 0.786 | 3.7 % | 6.6 % | 0.7 % | 0.81 | 70 % |
 
-Before running:
-- Update the `cfg` block inside `PlanT/plant_evaluate.py` with your local paths and CARLA settings.
-- Adjust `PlanT/eval_num_jobs.txt` to control the maximum parallel jobs.
-
-Example:
-```bash
-python PlanT/plant_evaluate.py \
-  --checkpoint /path/to/epoch=029_final_1.ckpt \
-  --routes /path/to/longest6_split/ \
-  --out_root results/longest6 \
-  --seeds 1 2 3
-```
-
-## Training
-Training uses Hydra configs plus a few environment variables.
-
-1) Create a user config:
-- Copy `PlanT/config/user/simon.yaml` to `PlanT/config/user/<your_name>.yaml`.
-- Update `working_dir` to your local checkout.
-
-2) Update `PlanT/config/config.yaml`:
-- Replace `TODO_your_username` with your user file name.
-
-3) Set required env vars and start training:
-```bash
-export SEED=1
-export DS=/path/to/plant_dataset   # folder that contains a `data/` subdir
-export DS_LOCAL=/path/to/fast_cache # optional, for diskcache
-export CHECKPOINT_ADDON=run1        # optional
-
-python PlanT/lit_train.py
-```
-
-For SLURM, `PlanT/train_plant.sh` shows an example job script. It is cluster-specific and expects a local dataset cache, so adapt the paths and SLURM settings to your environment.
-
-## Dataset
-The dataset used in the paper is available on Hugging Face: https://huggingface.co/datasets/SimonGer/PlanT2_Dataset.
-
-To collect your own dataset:
-- Use the modified `carla_garage/autopilot.py` and `carla_garage/data_agent.py`.
-- Run the SLURM helpers in `collect_dataset_slurm.py` or `0_run_collect_dataset_slurm.sh` (both are cluster-specific and require path/partition updates).
-- Control parallel job limits via `max_num_jobs.txt`.
-- The default collection settings do not require GPUs and collect object-level data only (no RGB).
-
-## Project structure
-- `PlanT/` core model, agent, configs, and training code.
-- `carla_garage/` data collection agents and utilities.
-- `leaderboard_autopilot/` and `scenario_runner_autopilot/` CARLA Leaderboard 2.0 forks used for evaluation.
-- `Bench2Drive/` assets and scripts for Bench2Drive evaluation.
-
-## Citation
-```latex
-@misc{gerstenecker2025plant20exposingbiases,
-      title={PlanT 2.0: Exposing Biases and Structural Flaws in Closed-Loop Driving},
-      author={Simon Gerstenecker and Andreas Geiger and Katrin Renz},
-      year={2025},
-      eprint={2511.07292},
-      archivePrefix={arXiv},
-      primaryClass={cs.RO},
-      url={https://arxiv.org/abs/2511.07292},
-}
-```
-
-## Acknowledgments
-This repository builds upon the work of [`carla_garage`](https://github.com/autonomousvision/carla_garage) and [`PlanT`](https://github.com/autonomousvision/plant). We thank the authors for open-sourcing their work.
+라운드 7 RL은 충돌을 줄였지만 진행률이 떨어졌습니다. 라운드 8(목표 거리 셰이핑 + 모든 충돌 벌점)이 진행 중입니다.
+자세한 내용:
+[reports/training/ITERATION_LOG.md](reports/training/ITERATION_LOG.md)(라운드 1~8),
+[reports/training/ROUND7_RESULTS.md](reports/training/ROUND7_RESULTS.md).
+선택 규칙: 반응 차량 과실 충돌 3.0 % 이하, 로그 재생 과실 충돌 5.5 % 이하인 체크포인트 중 두 조건의 평균 점수가 가장 높은 것.
