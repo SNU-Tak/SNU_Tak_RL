@@ -26,7 +26,7 @@ PlanT 원본 사용법은 [README.md](README.md)를 보세요.
 
 ## 설치 (Ubuntu, Python 3.10, CUDA GPU)
 ```bash
-git clone https://github.com/Yong-m/SNU_Tak.git plant2 && cd plant2 && git checkout snu-robotaxi
+git clone https://github.com/Yong-m/SNU_Tak.git plant2 && cd plant2
 conda create -n plant2 python=3.10 -y && conda activate plant2
 pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124
 pip install -r drivesim/requirements-train.txt
