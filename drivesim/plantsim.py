@@ -94,6 +94,7 @@ DECISION = 2                         # sim steps per decision: 5 Hz
 # reward (DriveRL A.4; see the module doc)
 W_GOALDIST = 1.0                     # goal-distance shaping, total over an episode that reaches its goal (ours)
 W_GOAL, GOAL_RADIUS = 0.5, 1.5
+OFFROAD_SCALE = 0.5                  # x the paper's off-road penalty (user, round 10)
 D_LANE, CENTER_MIN = 1.75, 0.75      # centreline: half lane width [m], score at the lane edge
 CURB_MARGIN = 0.7                    # curb: ego box grown by this on every side [m]
 Q_CROSS = 0.4                        # cross-lane: touching a solid lane marking
@@ -266,13 +267,14 @@ def make_critic(device="cpu"):
 # ----------------------------------------------------------------------------- reward terms (DriveRL A.4)
 def collision_penalty(v):
     """Any new collision (ours): twice the off-road penalty at the same speed, so a contact is always clearly worse than
-    leaving the road to avoid it (-4 at rest, -13.2 at 10 m/s)."""
+    leaving the road to avoid it (-2 at rest, -6.6 at 10 m/s)."""
     return 2.0 * offroad_penalty(v)
 
 
 def offroad_penalty(v):
-    """-2 (paper) x speed scale 1 + 5 tanh(2 clamp(v / 40, 0, 1)) (off_road.py:211-217): -2 at rest, ~-5.6 at 10 m/s."""
-    return -2.0 * (1.0 + 5.0 * torch.tanh(2.0 * (v / 40.0).clamp(0.0, 1.0)))
+    """OFFROAD_SCALE x paper's -2 x speed scale 1 + 5 tanh(2 clamp(v / 40, 0, 1)) (off_road.py:211-217): -1 at rest,
+    -3.3 at 10 m/s. Halved (user, round 10) so that 2x it for collisions does not outweigh the progress reward."""
+    return OFFROAD_SCALE * -2.0 * (1.0 + 5.0 * torch.tanh(2.0 * (v / 40.0).clamp(0.0, 1.0)))
 
 
 def sticky(score, flag, bad_now, mult):

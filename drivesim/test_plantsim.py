@@ -64,7 +64,8 @@ assert out == [1.0, 1.0, 0.5, 0.75, 0.75], out
 z = torch.zeros(1)
 assert not P.comfort_ok(z, z, f([5.0]), z, z, z) and not P.comfort_ok(z, z, f([4.0]), f([7.5]), z, z)
 assert P.comfort_ok(z, z, f([float("nan")]), f([float("nan")]), z, f([float("nan")]))
-assert abs(float(P.offroad_penalty(f([0.0]))) + 2.0) < 1e-6 and float(P.offroad_penalty(f([40.0]))) < -11.6
+assert abs(float(P.offroad_penalty(f([0.0]))) + 1.0) < 1e-6 and float(P.offroad_penalty(f([40.0]))) < -5.8
+assert torch.allclose(P.collision_penalty(f([0.0, 10.0])), 2 * P.offroad_penalty(f([0.0, 10.0])))
 print("reward pieces ok")
 
 # --- expert through the 5 Hz env: decisions held 0.2 s, so not exact, but clean and goal-reaching
@@ -103,7 +104,7 @@ while bool(alive.any()):
     if "episodes" in info:
         e = info["episodes"]
         alive[e["env_index"][alive[e["env_index"]]]] = False
-assert pen and max(pen) <= -2.0 + 1e-5, pen
+assert pen and max(pen) <= -1.0 + 1e-5, pen
 print("hard-event penalty ok:", len(pen), "crashes, max step reward", round(max(pen), 3))
 
 # --- insertion + front-vehicle braking (every candidate forced): agent states stay finite, braking happens

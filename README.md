@@ -84,4 +84,4 @@ ROS(map, 오른손 좌표계)와 연결할 때는 y와 yaw 부호를 바꿔야 �
 자세한 내용:
 [reports/training/ITERATION_LOG.md](reports/training/ITERATION_LOG.md)(라운드 1~8),
 [reports/training/ROUND7_RESULTS.md](reports/training/ROUND7_RESULTS.md).
-선택 규칙: 반응 차량 과실 충돌 3.0 % 이하, 로그 재생 과실 충돌 5.5 % 이하인 체크포인트 중 두 조건의 평균 점수가 가장 높은 것.
+선택 규칙: 반응 차량 과실 충돌 3.0 % 이하, 로그 재생 과실 충돌 5.5 % 이하, 오프로드 2.6 % 이하(라운드 10부터)인 체크포인트 중 두 조건의 평균 점수가 가장 높은 것.
