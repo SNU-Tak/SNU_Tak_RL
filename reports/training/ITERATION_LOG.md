@@ -167,6 +167,6 @@ every moving vehicle is an IDM agent. Reference: expert replay 0.952 score / 2.0
 - Only change vs round 8: the IDM gap fix above (training reactive envs no longer contain the ghost agents).
   Restart from `sim_v3/bc`, 900 iterations.
 - Result round 9 (900 its, 226 min): rl_00600 passes the selection rule and is the best so far
-  (replay 0.877 / 2.9 % / 13.2 % / 0.0 % off / prog 0.92 / goal 85 %; reactive 0.847 / 2.9 % / 7.0 % / 1.8 % / 0.88 / 79 %;
+  (replay 0.877 / 2.9 % / 13.2 % / 1.5 % off / prog 0.92 / goal 85 %; reactive 0.847 / 2.9 % / 7.0 % / 1.8 % / 0.88 / 79 %;
   mean 0.862 vs R8 rl_00600 0.832 after the fix). Other evals: reactive at-fault 3.3-4.4 %. Fixing the ghost agents in
   training made RL better, not just the evaluation.
