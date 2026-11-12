@@ -138,3 +138,17 @@ every moving vehicle is an IDM agent. Reference: expert replay 0.952 score / 2.0
   routes must be converted to the CARLA convention (y -> -y) before building the 20-point route observation.
   Traffic is right-hand in all PlanT towns and the SNU map; the first videos looked left-hand only because y was
   drawn upwards (fixed in render_plant.py).
+
+## Round 8: `runs/sim_v3/rl8` (goal-distance shaping + every collision penalised)
+- Changes vs round 7 (user decision): potential shaping W_GOALDIST*(phi'-phi), phi = -(route distance to goal)/(start
+  distance), sums to 1.0 at the goal; every new collision -1 + terminate (no 0.05 m/s speed gate, any fault). Restart
+  from `sim_v3/bc`, everything else as round 7. 900 iterations, 227 min, value loss <= 1.3e-4.
+- No checkpoint passes the selection rule (reactive at-fault 4.4-8.1 %). Best mean score: rl_00700 (shipped):
+  | policy | replay | reactive |
+  |---|---|---|
+  | BC 60k | 0.857 / 3.3 % / 13.2 % / 1.8 % / 0.90 / 85 % | 0.790 / 7.0 % / 10.3 % / 2.6 % / 0.86 / 77 % |
+  | R7 RL 900 | 0.818 / 2.6 % / 18.3 % / 0.0 % / 0.84 / 76 % | 0.786 / 3.7 % / 6.6 % / 0.7 % / 0.81 / 70 % |
+  | R8 RL 700 | 0.856 / 2.2 % / 15.0 % / 0.7 % / 0.88 / 80 % | 0.814 / 4.8 % / 8.4 % / 1.1 % / 0.85 / 74 % |
+  Shaping fixed the slowdown (progress 0.88 vs 0.84) and gives the best replay at-fault and reactive score so far, but
+  the reactive at-fault rate stalls at ~5 % (vs R7 3.7 %). Contacts are with agents visible for 6-8 s before the hit
+  (none < 2 s, scratchpad fail_cause.py), so they are avoidable in principle.

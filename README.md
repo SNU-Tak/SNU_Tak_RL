@@ -58,7 +58,7 @@ SKIP_BC=1 ./run_sim_pipeline.sh sim_v3                # 받은 BC(runs/sim_v3/bc
 
 # 4) 주행 영상 (BC vs RL 나란히, 반응 차량)
 CUDA_VISIBLE_DEVICES="" python render_plant.py --data ../datasets/sim_v3 \
-    --ckpt BC=../runs/sim_v3/bc/last.pt --ckpt RL=../runs/sim_v3/rl8/last.pt --out ../runs/sim_v3/videos
+    --ckpt BC=../runs/sim_v3/bc/last.pt --ckpt RL=../runs/sim_v3/rl8/rl_00700.pt --out ../runs/sim_v3/videos
 ```
 - 측정 환경: RTX 3090 Ti 24 GB, RAM 62 GB. RL(512 환경 × 32 결정) 900회에 약 3.5~4시간 걸렸습니다.
 - `run_sim_pipeline.sh`는 RAM 상한(`MEM`, 기본 30G)을 `systemd-run --user`로 겁니다. systemd가 없으면 스크립트의 `CAP`을 비우세요.
@@ -70,16 +70,19 @@ CARLA는 왼손 좌표계(ego 기준 x 앞, y 오른쪽)이고 데이터는 우�
 ROS(map, 오른손 좌표계)와 연결할 때는 y와 yaw 부호를 바꿔야 합니다.
 
 ## 결과와 진행 상황
-라운드 7 (검증 창 273개, 안전 투영 켬):
+라운드 7·8 (같은 검증 창 273개, 안전 투영 켬):
 
 | 정책 | 조건 | 점수 | 과실 충돌 | 전체 충돌 | 오프로드 | 진행률 | 목표 도달 |
 |---|---|---|---|---|---|---|---|
 | BC 6만 | 로그 재생 | 0.857 | 3.3 % | 13.2 % | 1.8 % | 0.90 | 85 % |
 | BC 6만 | 반응 차량 | 0.790 | 7.0 % | 10.3 % | 2.6 % | 0.86 | 77 % |
-| RL 900 | 로그 재생 | 0.818 | 2.6 % | 18.3 % | 0.0 % | 0.84 | 76 % |
-| RL 900 | 반응 차량 | 0.786 | 3.7 % | 6.6 % | 0.7 % | 0.81 | 70 % |
+| 라운드 7 RL 900 | 로그 재생 | 0.818 | 2.6 % | 18.3 % | 0.0 % | 0.84 | 76 % |
+| 라운드 7 RL 900 | 반응 차량 | 0.786 | 3.7 % | 6.6 % | 0.7 % | 0.81 | 70 % |
+| 라운드 8 RL 700 | 로그 재생 | 0.856 | 2.2 % | 15.0 % | 0.7 % | 0.88 | 80 % |
+| 라운드 8 RL 700 | 반응 차량 | 0.814 | 4.8 % | 8.4 % | 1.1 % | 0.85 | 74 % |
 
-라운드 7 RL은 충돌을 줄였지만 진행률이 떨어졌습니다. 라운드 8(목표 거리 셰이핑 + 모든 충돌 벌점)이 진행 중입니다.
+라운드 7 RL은 충돌을 줄였지만 진행률이 떨어졌습니다. 라운드 8(목표 거리 셰이핑 + 모든 충돌 벌점)은 진행률을 되찾았고 점수가 가장 높지만,
+반응 차량 과실 충돌이 약 5 %에 머물러 선택 규칙(3.0 % 이하)은 아직 통과하지 못했습니다.
 자세한 내용:
 [reports/training/ITERATION_LOG.md](reports/training/ITERATION_LOG.md)(라운드 1~8),
 [reports/training/ROUND7_RESULTS.md](reports/training/ROUND7_RESULTS.md).
