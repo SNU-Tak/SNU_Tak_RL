@@ -233,3 +233,20 @@ def test_checkpoint_round_trip_preserves_the_policy(bank, cfg, tmp_path):
     assert back.hparams == {"n_obs": 271, "n_act": 2, "hidden": 256, "layers": 3, "init_std": 0.2}
     assert Y.shape == (bank.T - 1, 2) and X.shape == (bank.T - 1, 271)
     assert float(Y.abs().max()) <= 1.0
+
+
+def test_turning_into_crossing_traffic_is_at_fault(judge_bank, cfg):
+    """A turning ego side-swiped by a moving crossing car failed to yield; the same contact going straight is not."""
+    bank = judge_bank
+    sc = torch.tensor([0])
+    el, ew = float(bank.ego_size[0, 0]), float(bank.ego_size[0, 1])
+    x, y, yaw = torch.tensor([0.0]), torch.tensor([0.0]), torch.tensor([0.0])
+    bank.agents[0, 0, 0] = torch.tensor([0.0, ew * 0.9, -1.57, 0.0, -8.0])    # at the ego's side, driving across
+    bank.agents_valid[0, 0, 0] = True
+    bank.agents_size[0, 0] = torch.tensor([el, ew])
+    bank.agents_type[0, 0] = 0
+    args = (bank, sc, x, y, yaw, torch.tensor([6.0]), torch.tensor([0.0]), torch.tensor([0]), cfg)
+    coll, fault = collision_judge(*args, off_road=torch.tensor([False]), kappa=torch.tensor([0.0]))
+    assert bool(coll[0]) and not bool(fault[0])
+    coll, fault = collision_judge(*args, off_road=torch.tensor([False]), kappa=torch.tensor([-0.1]))
+    assert bool(coll[0]) and bool(fault[0])

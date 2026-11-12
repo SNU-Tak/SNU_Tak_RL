@@ -71,12 +71,11 @@ print("reward pieces ok")
 env = P.PlantEnv(bank, cfg, num_envs=S, project=True)
 env.reset(torch.arange(S))
 ret, alive, eps = torch.zeros(S), torch.ones(S, dtype=torch.bool), {}
-coll_pen, pays, qs = torch.zeros(S, dtype=torch.bool), torch.zeros(S), {}
+pays, qs = torch.zeros(S), {}
 while bool(alive.any()):
     _, r, term, info = env.step(P.expert_u(bank, env.sc, env.t, cfg))
     for k, v in env.last_q.items():
         qs.setdefault(k, []).append(v[alive & ~term])
-    coll_pen |= alive & term & (r > -1.5)                    # -1: collision (off-road pays <= -2)
     pays += (alive & ~term & (r >= P.W_GOAL)).float()
     ret += r * alive
     if "episodes" in info:
@@ -86,6 +85,7 @@ while bool(alive.any()):
             eps.setdefault(k, []).append(v[first])
         alive[e["env_index"][first]] = False
 ep = {k: torch.cat(v) for k, v in eps.items()}
+coll_pen = ep["collision"] > 0                               # every collision pays collision_penalty (<= -4)
 print({k: round(float(v.mean()), 3) for k, v in ep.items() if k not in ("env_index", "scenario")},
       "return", round(float(ret.mean()), 3), "collision-penalty windows", round(float(coll_pen.float().mean()), 3))
 print("expert q means:", {k: round(float(torch.cat(v).mean()), 3) for k, v in qs.items()},
@@ -103,7 +103,7 @@ while bool(alive.any()):
     if "episodes" in info:
         e = info["episodes"]
         alive[e["env_index"][alive[e["env_index"]]]] = False
-assert pen and max(pen) <= -1.0 + 1e-5, pen
+assert pen and max(pen) <= -2.0 + 1e-5, pen
 print("hard-event penalty ok:", len(pen), "crashes, max step reward", round(max(pen), 3))
 
 # --- insertion + front-vehicle braking (every candidate forced): agent states stay finite, braking happens

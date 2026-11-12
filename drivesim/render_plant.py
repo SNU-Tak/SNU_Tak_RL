@@ -151,7 +151,7 @@ def main():
         print(f"{name}: {bad} / {len(ids)} episodes failed", flush=True)
     picks = {}
     if A.tokens:
-        picks = {f"scene{n}": n for n in range(len(ids))}
+        picks = {f"win{ids[n]:03d}": n for n in range(len(ids))}
     else:
         first, last = recs[0], recs[-1]
         cand = [n for n in range(len(ids)) if first[n]["why"] and not last[n]["why"]]

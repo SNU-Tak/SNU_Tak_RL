@@ -170,3 +170,12 @@ every moving vehicle is an IDM agent. Reference: expert replay 0.952 score / 2.0
   (replay 0.877 / 2.9 % / 13.2 % / 1.5 % off / prog 0.92 / goal 85 %; reactive 0.847 / 2.9 % / 7.0 % / 1.8 % / 0.88 / 79 %;
   mean 0.862 vs R8 rl_00600 0.832 after the fix). Other evals: reactive at-fault 3.3-4.4 %. Fixing the ghost agents in
   training made RL better, not just the evaluation.
+
+## Round 10 (prepared 2026-11-12, not started): collision penalty > off-road, turning-yield fault rule
+- User: off-road (-2(1+5tanh(2v/40)), -6.6 at 36 km/h) outweighed a collision (-1), so RL kept its lane against
+  traffic invading it (InvadingTurn / ParkedObstacleTwoWays fails, win189/191/258) instead of moving aside. Now every
+  new collision pays `collision_penalty(v) = 2 x offroad_penalty(v)` (-4 at rest, -13.2 at 36 km/h), v = max speed
+  over the decision. No projection change (user: RL should learn to slow down by itself).
+- Fault judge: a turning ego (|kappa| >= 0.05 1/m) that touches a moving vehicle crossing its path (> 45 deg) is at
+  fault (win228: left turn into an oncoming straight car was judged "side, not at fault"). Eval metric only.
+- Self-check: expert return 1.119, expert collision windows 6.2 %, at-fault 2.1 %.

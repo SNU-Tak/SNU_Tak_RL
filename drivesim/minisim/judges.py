@@ -19,6 +19,7 @@ from .geometry import box_corners, obb_overlap
 from .obs import drivable_at
 
 FRONT_CONE = math.radians(55.0)     # a contact within this cone of straight ahead is "front bumper"
+TURN_KAPPA = 0.05                   # |curvature| [1/m] (radius <= 20 m) of a turn that has to yield to crossing traffic
 
 
 def on_drivable(bank, sc, x, y, yaw, length, width, tol=True):
@@ -42,12 +43,13 @@ def logged_agents(bank, sc, t):
     return bank.agents[scx, ar, tc], bank.agents_valid[scx, ar, tc]
 
 
-def collision_judge(bank, sc, x, y, yaw, v, lat, t, cfg, off_road=None, agents=None):
+def collision_judge(bank, sc, x, y, yaw, v, lat, t, cfg, off_road=None, agents=None, kappa=None):
     """Returns (collision, at_fault), both bool tensors of shape (B,).
 
     ``off_road`` is the off-road judge's verdict for the same state; the side-contact rule needs
     it, and the step has already computed it. ``agents`` = (states, valid) when the agents are not the log
-    (reactive agents); default: the log at ``t``.
+    (reactive agents); default: the log at ``t``. ``kappa`` = the ego's commanded curvature [1/m]: a turning ego
+    (|kappa| >= TURN_KAPPA) that touches a moving vehicle crossing its path (heading > 45 deg apart) failed to yield.
     """
     dev = bank.route.device
     B = x.shape[0]
@@ -78,10 +80,16 @@ def collision_judge(bank, sc, x, y, yaw, v, lat, t, cfg, off_road=None, agents=N
         off_road = offroad_judge(bank, sc, x, y, yaw, bank.ego_size[sc, 0], bank.ego_size[sc, 1])
     off_lane = ((lat.abs() > cfg.lane_tol) | off_road)[:, None].expand(B, A)
 
+    crossing_turn = torch.zeros_like(ag_stopped)
+    if kappa is not None:
+        rel = torch.atan2(torch.sin(ag[..., 2] - yaw[:, None]), torch.cos(ag[..., 2] - yaw[:, None])).abs()
+        crossing_turn = (kappa.abs() >= TURN_KAPPA)[:, None] & (rel > math.pi / 4)
+
     fault = torch.zeros(B, A, dtype=torch.bool, device=dev)
     done = ~hit                                          # pairs not in contact need no rule
     for cond, verdict in ((ego_stopped, False),
                           (ag_stopped | is_static, True),
+                          (crossing_turn, True),         # e.g. a left turn across oncoming straight traffic
                           (behind, False),
                           (frontal, True),
                           (torch.ones_like(done), off_lane)):

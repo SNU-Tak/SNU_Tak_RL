@@ -92,8 +92,6 @@ OBS_DIM = 3 + 2 * N_ROUTE + N_RAY + 7 * N_OBJ
 DEST_FAR = 100.0                     # no destination in the window (all current data): the token says "far"
 DECISION = 2                         # sim steps per decision: 5 Hz
 # reward (DriveRL A.4; see the module doc)
-W_COLL, COLL_MIN_V = -1.0, 0.05      # new collision of any kind (DriveRL only counts it while the ego moves > 0.05 m/s;
-                                     # we count it always, user: avoid collisions caused by others too; COLL_MIN_V unused)
 W_GOALDIST = 1.0                     # goal-distance shaping, total over an episode that reaches its goal (ours)
 W_GOAL, GOAL_RADIUS = 0.5, 1.5
 D_LANE, CENTER_MIN = 1.75, 0.75      # centreline: half lane width [m], score at the lane edge
@@ -266,6 +264,12 @@ def make_critic(device="cpu"):
 
 
 # ----------------------------------------------------------------------------- reward terms (DriveRL A.4)
+def collision_penalty(v):
+    """Any new collision (ours): twice the off-road penalty at the same speed, so a contact is always clearly worse than
+    leaving the road to avoid it (-4 at rest, -13.2 at 10 m/s)."""
+    return 2.0 * offroad_penalty(v)
+
+
 def offroad_penalty(v):
     """-2 (paper) x speed scale 1 + 5 tanh(2 clamp(v / 40, 0, 1)) (off_road.py:211-217): -2 at rest, ~-5.6 at 10 m/s."""
     return -2.0 * (1.0 + 5.0 * torch.tanh(2.0 * (v / 40.0).clamp(0.0, 1.0)))
@@ -586,7 +590,7 @@ class PlantEnv(VecEnv):
         coll |= fault                                         # an at-fault contact is a collision (v >= stop speed)
         off = self.flag["offroad"] & ~f0["offroad"]
         terminated = coll | off
-        h = W_COLL * coll.float() + offroad_penalty(self.v) * off.float()
+        h = collision_penalty(v0.maximum(self.v)) * coll.float() + offroad_penalty(self.v) * off.float()
         soft = self._quality(u_exec, v0, yaw0, fault)
         pay = reach & ~self.goal
         self.goal |= pay

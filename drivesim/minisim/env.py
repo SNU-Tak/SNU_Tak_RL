@@ -138,7 +138,7 @@ class VecEnv:
         el, ew = b.ego_size[self.sc, 0], b.ego_size[self.sc, 1]
         off_now = offroad_judge(b, self.sc, self.x, self.y, self.yaw, el, ew)
         coll, fault = collision_judge(b, self.sc, self.x, self.y, self.yaw, self.v, self.lat,
-                                      self.t, cfg, off_road=off_now, agents=self.agent_state())
+                                      self.t, cfg, off_road=off_now, agents=self.agent_state(), kappa=k)
         off, coll, fault = off_now & live, coll & live, fault & live
 
         # ---- reward
