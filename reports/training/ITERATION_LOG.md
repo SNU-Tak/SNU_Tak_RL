@@ -152,3 +152,17 @@ every moving vehicle is an IDM agent. Reference: expert replay 0.952 score / 2.0
   Shaping fixed the slowdown (progress 0.88 vs 0.84) and gives the best replay at-fault and reactive score so far, but
   the reactive at-fault rate stalls at ~5 % (vs R7 3.7 %). Contacts are with agents visible for 6-8 s before the hit
   (none < 2 s, scratchpad fail_cause.py), so they are avoidable in principle.
+
+## Sim fix: IDM arc length across log gaps (2026-11-12)
+- `plantsim._idm_tables` masked the arc-length step with validity on both ends, so S did not grow across a log gap:
+  a reactive agent that re-appeared was put back at its pre-gap position (on the route, 15-21 m behind the expert,
+  standing) instead of its logged one ~120 m away. Same-step failures for BC/R7/R8 in the same windows; ~21 % of
+  validation windows contain such agents (training reactive envs too). Fixed (mask removed).
+- Re-evaluation after the fix (same 273 windows; replay unchanged, reactive score / at-fault / collision / progress):
+  BC 0.813 / 4.8 % / 8.1 % / 0.87; R7 RL 900 0.799 / 2.6 % / 5.5 % / 0.83; R8 rl_00600 0.824 / 2.9 % / 7.0 % / 0.85
+  (replay 0.840 / 2.2 %) -> passes the selection rule, best passing mean score (0.832); R8 rl_00700 0.835 / 3.3 %
+  (just fails reactive).
+
+## Round 9: `runs/sim_v3/rl9` (unit sim_v3_rl9), started 2026-11-12 13:38
+- Only change vs round 8: the IDM gap fix above (training reactive envs no longer contain the ghost agents).
+  Restart from `sim_v3/bc`, 900 iterations.

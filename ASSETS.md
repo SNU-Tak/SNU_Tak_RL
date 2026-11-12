@@ -12,9 +12,9 @@ tar -xf plant2_sim_v3.tar && tar -xf plant2_init.tar && tar -xf plant2_sim_v3_ck
 |---|---|---|---|---|---|
 | `plant2_sim_v3.tar` | 566 MB | `datasets/sim_v3/` | minisim 시나리오 창 (CARLA 로그 15 s / 10 Hz, 계획기 경로) | BC, RL, 평가 | [Drive](https://drive.google.com/file/d/1B7XmuTGcc9Hrnen1zXhLacNOTt-Cwfvc/view?usp=sharing) |
 | `plant2_init.tar` | 437 MB | `runs/PlanTFlow_s1_1016_1354/last.ckpt` | PlanT-Flow v2 (BC 인코더 초기값) | BC | [Drive](https://drive.google.com/file/d/1HrIQtM_eFpkWoZIfIuKobSr-uy0QV7ve/view?usp=sharing) |
-| `plant2_sim_v3_ckpt.tar` | 311 MB | `runs/sim_v3/{bc,rl,rl8,videos}` | BC 6만 스텝, 라운드 7 RL 900, 라운드 8 RL 700, 로그, 영상 | RL, 평가, 시각화 | TODO |
+| `plant2_sim_v3_ckpt.tar` | 311 MB | `runs/sim_v3/{bc,rl,rl8,videos}` | BC 6만 스텝, 라운드 7 RL 900, 라운드 8 RL 700, 로그, 영상 | RL, 평가, 시각화 | [Drive](https://drive.google.com/file/d/1xKJFxd--twLm1jKWnr9cQj53OFmslmEC/view?usp=sharing) |
 
-SHA256SUMS ([Drive](https://drive.google.com/file/d/1Vit-SglDVKum_r5GwhK_kCyuOc30tjpz/view?usp=sharing)):
+SHA256SUMS (3개 파일, [Drive](https://drive.google.com/file/d/1Vit-SglDVKum_r5GwhK_kCyuOc30tjpz/view?usp=sharing)):
 ```
 e7a8dc298f168e34518cff28b14d856e950747d0cb8461b750acb3c7e7d8c028  plant2_sim_v3.tar
 f5b91a68e9965d935b14532c75bf005a7d771fe9aa489687e4b24a661d7a048b  plant2_init.tar

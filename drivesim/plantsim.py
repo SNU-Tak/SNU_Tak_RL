@@ -340,7 +340,8 @@ def _idm_tables(bank):
             pos[..., t, :] = torch.where(fill[..., None], pos[..., src, :], pos[..., t, :])
             yaw[..., t] = torch.where(fill, yaw[..., src], yaw[..., t])
             ok[..., t] |= fill
-    step = torch.linalg.norm(pos[..., 1:, :] - pos[..., :-1, :], dim=-1) * (va[..., 1:] & va[..., :-1])
+    # no validity mask: S must keep growing across log gaps, or an agent that re-appears is placed back at its pre-gap position
+    step = torch.linalg.norm(pos[..., 1:, :] - pos[..., :-1, :], dim=-1)
     S = torch.cat([torch.zeros_like(step[..., :1]), step.cumsum(-1)], -1)
     S = torch.cummax(S, -1).values.contiguous()
     v = torch.hypot(ag[..., 3], ag[..., 4]) * va
