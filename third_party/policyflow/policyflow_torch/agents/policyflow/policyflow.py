@@ -30,6 +30,9 @@ class PolicyFlow(PolicyFlowBase):
         # skip a mini-batch step whose approx KL to the proximal policy exceeds this (0 = off): guards against the
         # one-update policy blow-ups seen in rack RL (Loss/kl 1.8 and 83 vs ~0.016 typical)
         self._kl_skip_threshold = cfg.get("kl_skip_threshold", 0.0)
+        # dual-clip PPO (Ye et al. 2020): for A < 0 the clipped objective is unbounded in the ratio (min picks r*A),
+        # so one stale / badly estimated ratio gives a huge step; bound that term at dual_clip * A (0 = off)
+        self._dual_clip = cfg.get("dual_clip", 0.0)
         self._learning_rate = cfg.get("learning_rate", 1e-4)
         self._critic_learning_rate = cfg.get("critic_learning_rate", self._learning_rate)
         self._discount_factor = cfg.get("discount_factor", 0.99)
@@ -559,7 +562,11 @@ class PolicyFlow(PolicyFlowBase):
                         clipped_logratio + log_prob_prox - logp_adj
                     )
 
-                    policy_loss = torch.max(pg_losses, pg_losses2).mean()
+                    pg_max = torch.max(pg_losses, pg_losses2)
+                    if self._dual_clip > 0:
+                        pg_max = torch.where(sampled_advantages < 0,
+                                             torch.min(pg_max, -self._dual_clip * sampled_advantages), pg_max)
+                    policy_loss = pg_max.mean()
 
                     # Optional KL penalty to proximal
                     if self._kl_penalty > 0:
@@ -591,7 +598,11 @@ class PolicyFlow(PolicyFlowBase):
                     surrogate_clipped = sampled_advantages * torch.clip(
                         ratio, 1.0 - self._ratio_clip, 1.0 + self._ratio_clip
                     )
-                    policy_loss = -torch.min(surrogate, surrogate_clipped).mean()
+                    obj = torch.min(surrogate, surrogate_clipped)
+                    if self._dual_clip > 0:
+                        obj = torch.where(sampled_advantages < 0,
+                                          torch.max(obj, self._dual_clip * sampled_advantages), obj)
+                    policy_loss = -obj.mean()
 
                     # KL for lr scheduling (vs behavior, original)
                     kl_divergences.append(

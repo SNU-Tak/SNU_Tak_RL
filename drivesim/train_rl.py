@@ -57,7 +57,8 @@ ap.add_argument("--std", type=float, default=0.2, help="initial exploration std 
 ap.add_argument("--kl0", type=float, default=0.1)
 ap.add_argument("--kl-decay", type=float, default=100.0)
 ap.add_argument("--kl-min", type=float, default=0.01)
-ap.add_argument("--kl-skip", type=float, default=0.5, help="skip minibatches whose approx KL exceeds this (0: off)")
+ap.add_argument("--kl-skip", type=float, default=0.0, help="skip minibatches whose approx KL exceeds this (0: off; dual-clip instead)")
+ap.add_argument("--dual-clip", type=float, default=3.0, help="dual-clip PPO bound for A < 0 (0: off)")
 ap.add_argument("--no-project", action="store_true")
 ap.add_argument("--limit", type=int, default=0)
 ap.add_argument("--sources", default="plant", choices=("plant", "plant_snu", "all"), help="plant: PlanT 2.0 HF data only; plant_snu: + our SNU map windows")
@@ -103,7 +104,7 @@ agent = PolicyFlow(models={"actor": actor, "critic": critic}, replay_buffer=rb, 
     "actor_lr_warmup_steps": 0,             # freeze + ramp done below (PolicyFlow's warm-up has no freeze)
     "action_clip": 0.0,                      # no tanh squash: the env clips to [-1, 1] (BC targets reach +-1)
     "bc_ref_kl_coef0": A.kl0, "bc_ref_kl_decay_steps": A.kl_decay, "bc_ref_kl_min": A.kl_min,
-    "kl_skip_threshold": A.kl_skip})
+    "kl_skip_threshold": A.kl_skip, "dual_clip": A.dual_clip})
 agent.init_replay_buffer(P.OBS_DIM, P.OBS_DIM, 2)
 if A.ref and A.ref != A.init:                       # e.g. continuing from RL: the KL anchor stays the BC policy
     ref = P.make_actor(A.device, A.ref, std_init=A.std)
