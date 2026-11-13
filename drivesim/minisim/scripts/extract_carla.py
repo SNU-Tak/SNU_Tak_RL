@@ -287,6 +287,8 @@ def extract_route(args):
     name = os.path.basename(route_dir)
     town = name.split("_")[0]
     town = {"Town10": "Town10HD"}.get(town, town)            # route dirs drop the HD
+    if "snu_eng_upper" in name:                              # our SNU routes: "_Rep0_snu_eng_upper_drive_000_..."
+        town = "snu_eng_upper"
     try:
         ego, actors, plan = read_route(route_dir)
         res = {}

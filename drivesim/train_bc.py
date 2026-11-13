@@ -32,7 +32,7 @@ ap.add_argument("--limit", type=int, default=0, help="first N scenarios only (sm
 ap.add_argument("--eval-every", type=int, default=5000)
 ap.add_argument("--eval-num", type=int, default=512)
 ap.add_argument("--amp", action="store_true", help="bf16 autocast")
-ap.add_argument("--sources", default="plant", choices=("plant", "all"), help="plant: PlanT 2.0 HF data only (no walkers_v1)")
+ap.add_argument("--sources", default="plant", choices=("plant", "plant_snu", "all"), help="plant: PlanT 2.0 HF data only; plant_snu: + our SNU map windows")
 A = ap.parse_args()
 os.makedirs(A.out, exist_ok=True)
 torch.manual_seed(0)

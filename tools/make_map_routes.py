@@ -31,6 +31,9 @@ def main():
     ap.add_argument("--max_len", type=float, default=1000.0)
     ap.add_argument("--spacing", type=float, default=30.0)
     ap.add_argument("--junction_margin", type=float, default=10.0)
+    ap.add_argument("--past_coverage", action="store_true",
+                    help="keep adding routes once every lane is covered (training data), up to --n")
+    ap.add_argument("--exclude", default="", help="dir of route xmls whose start/end pairs are skipped (held-out eval)")
     args = ap.parse_args()
 
     client = carla.Client("127.0.0.1", args.port)
@@ -76,10 +79,16 @@ def main():
             total += np.linalg.norm(np.diff(q, axis=0), axis=1).sum() if len(q) > 1 else 0.0
         return total
 
+    held = []
+    for f in sorted(Path(args.exclude).glob("*.xml")) if args.exclude else []:
+        p = [(float(e.get("x")), float(e.get("y"))) for e in ET.parse(f).iter("position")]
+        held.append((np.array(p[0]), np.array(p[-1])))
+    candidates = [c for c in candidates if not any(np.linalg.norm(c[0][0, :2] - a) < 10.0 and
+                                                   np.linalg.norm(c[0][-1, :2] - b) < 10.0 for a, b in held)]
     chosen, covered, dropped = [], set(), 0
     while len(chosen) < args.n:  # greedy: the route adding the most not-yet-driven road lanes
         best = max(candidates, key=lambda c: len(c[2] - covered), default=None)
-        if best is None or not best[2] - covered:
+        if best is None or (not best[2] - covered and not args.past_coverage):
             break
         candidates = [c for c in candidates if c is not best]  # (tuples hold arrays: no ==)
         driven = evaluator_length(best[0])
@@ -101,7 +110,7 @@ def main():
         for x, y, z in pts:
             ET.SubElement(wp, "position", x=f"{x:.1f}", y=f"{y:.1f}", z=f"{z:.1f}")
         ET.SubElement(r, "scenarios")
-        ET.ElementTree(root).write(out / f"{town}_drive_{i:02d}.xml")
+        ET.ElementTree(root).write(out / f"{town}_drive_{i:03d}.xml" if args.n > 100 else out / f"{town}_drive_{i:02d}.xml")
     total = sum(c[1] for c in chosen)
     print(f"{len(chosen)} routes, {total / 1000:.1f} km, covering {len(covered)} road lanes -> {out} "
           f"({dropped} candidates dropped by the evaluator re-trace check)")

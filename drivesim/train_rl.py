@@ -58,7 +58,7 @@ ap.add_argument("--kl-min", type=float, default=0.01)
 ap.add_argument("--kl-skip", type=float, default=0.5, help="skip minibatches whose approx KL exceeds this (0: off)")
 ap.add_argument("--no-project", action="store_true")
 ap.add_argument("--limit", type=int, default=0)
-ap.add_argument("--sources", default="plant", choices=("plant", "all"), help="plant: PlanT 2.0 HF data only (no walkers_v1)")
+ap.add_argument("--sources", default="plant", choices=("plant", "plant_snu", "all"), help="plant: PlanT 2.0 HF data only; plant_snu: + our SNU map windows")
 ap.add_argument("--eval-every", type=int, default=50)
 ap.add_argument("--eval-num", type=int, default=0, help="first N moving validation windows (0: all)")
 A = ap.parse_args()
@@ -73,10 +73,12 @@ tr, va = P.route_split(bank.tokens)
 va = va or tr[-max(1, len(tr) // 20):]
 tr = P.moving_ids(bank, tr, keep_still=0.25)       # most stuck / queue windows out of the pool
 va = P.moving_ids(bank, va)                         # evaluation: windows where the expert actually drives
+va_snu = [i for i in va if P.is_snu(bank.tokens[i])]  # SNU windows: own eval, so "eval" stays comparable
+va = [i for i in va if not P.is_snu(bank.tokens[i])]
 env = P.PlantEnv(bank, cfg, num_envs=A.envs, project=not A.no_project, randomize=not A.no_randomize,
                  reactive_frac=A.reactive_frac)
 env.pool = torch.tensor(tr, device=env.device)
-print(f"{bank}  train {len(tr)}  val {len(va)}  envs {A.envs}")
+print(f"{bank}  train {len(tr)}  val {len(va)}  val SNU {len(va_snu)}  envs {A.envs}")
 
 actor = P.make_actor(A.device, A.init, std_init=A.std)
 P.no_dropout(actor.model)                           # before the BC reference copy below
@@ -141,6 +143,9 @@ for it in range(1, A.iters + 1):
         ev = va[:A.eval_num] if A.eval_num > 0 else va
         rec["eval"] = P.evaluate(actor, bank, cfg, ev, project=not A.no_project)
         rec["eval_reactive"] = P.evaluate(actor, bank, cfg, ev, project=not A.no_project, reactive=True)
+        if va_snu:
+            rec["eval_snu"] = P.evaluate(actor, bank, cfg, va_snu, project=not A.no_project)
+            rec["eval_snu_reactive"] = P.evaluate(actor, bank, cfg, va_snu, project=not A.no_project, reactive=True)
         ck = {"actor": actor.model.state_dict(), "critic": critic.state_dict(), "iter": it, "args": vars(A)}
         torch.save(ck, os.path.join(A.out, f"rl_{it:05d}.pt"))
         torch.save(ck, os.path.join(A.out, "last.pt"))

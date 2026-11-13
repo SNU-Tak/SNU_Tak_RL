@@ -779,14 +779,21 @@ def no_dropout(module):
     return module
 
 
+def is_snu(token):
+    """Window from our SNU campus map collection (route folder "_Rep0_snu_eng_upper_drive_...")."""
+    return "snu_eng_upper" in token.split("__")[1]
+
+
 def select_tokens(data_dir, sources="plant", limit=0):
     """Scenario tokens to load. sources="plant": only windows from the PlanT 2.0 HF dataset (our own walkers_v1
-    routes are dropped by route-folder name); "all": both."""
+    routes are dropped by route-folder name, SNU windows too); "plant_snu": PlanT + our SNU campus windows;
+    "all": everything."""
     import glob
     from minisim.data import scenario_files
     toks = sorted(scenario_files(data_dir))
-    if sources == "plant":   # by route folder: walkers_v1 also has an "Accident" folder, not only "batches"
+    # by route folder: walkers_v1 also has an "Accident" folder, not only "batches"
+    if sources in ("plant", "plant_snu"):
         ours = {os.path.basename(d) for d in glob.glob(os.path.join(HERE, "..", "datasets", "walkers_v1", "data", "*", "*"))}
         assert ours, "walkers_v1 route folders not found"
-        toks = [t for t in toks if t.split("__")[1] not in ours]
+        toks = [t for t in toks if t.split("__")[1] not in ours and (sources == "plant_snu" or not is_snu(t))]
     return toks[:limit] if limit else toks
