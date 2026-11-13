@@ -12,14 +12,16 @@ import argparse
 import copy
 import json
 import os
+import sys
 import time
 
 import torch
 
-import plantsim as P
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "third_party", "policyflow"))
+import plantsim as P  # noqa: E402  (after the path: our PolicyFlow copy has the KL-skip / EWMA deadlock fix)
 from minisim import SimConfig
 from minisim.data import load_subset, scenario_files
-from policyflow_torch.agents import PolicyFlow
+from policyflow_torch.agents import PolicyFlow  # noqa: E402
 from policyflow_torch.storage import ReplayBuffer
 
 ap = argparse.ArgumentParser()

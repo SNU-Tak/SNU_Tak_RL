@@ -712,6 +712,11 @@ class PolicyFlow(PolicyFlowBase):
                 # )
                 if self._kl_skip_threshold > 0 and kl_divergences and float(kl_divergences[-1]) > self._kl_skip_threshold:
                     kl_skipped += 1
+                    # still move the EWMA proximal policy toward the current one: the KL is measured against it, so
+                    # without this one large step leaves every later mini-batch above the threshold forever
+                    # (plant2 round 11: 409 of 900 iterations had no update at all)
+                    if use_ewma:
+                        actor.update_proximal()
                     continue
                 self.optimizer.zero_grad()
                 total_loss.backward()

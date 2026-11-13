@@ -207,3 +207,12 @@ every moving vehicle is an IDM agent. Reference: expert replay 0.952 score / 2.0
   At-fault contacts with a partner visible in the sim < 2 s: R9 reactive 4/11 -> 0/12, R10 reactive 3/9 -> 0/9.
   Under the corrected env neither checkpoint passes the selection rule (reactive at-fault 4.8 % / 3.7 %): both were
   trained with agents held back (sparser traffic when the ego lags), so they now meet traffic they never trained with.
+
+## Round 11: `runs/sim_v3/rl11` (R10 reward + both sim fixes), 2026-11-13 11:19-15:10 -- INVALID (training stalled)
+- 409 of 900 iterations had every mini-batch KL-skipped (iterations 197-609): PolicyFlow's KL-skip `continue`d before
+  `actor.update_proximal()`, so after one large step (iteration 196, KL 0.20) the policy stayed > 0.5 KL from the EWMA
+  proximal policy and nothing (actor, critic, proximal) ever updated again. Evals 300-500 are identical.
+- Best (iter 550): replay 0.861 / 2.9 % / 11.0 % / 1.1 % / 0.90, reactive 0.825 / 3.7 % / 6.2 % / 1.1 % / 0.86; none passes.
+- Fix: third_party/policyflow updates the proximal policy on skipped steps too; train_rl.py imports that copy
+  (IsaacLab/PolicyFlow, used by the rack-insertion RL, still has the bug). 12-iteration check: 0 all-skipped iterations.
+- Timing (12 its, GPU alone): 512 envs 0.262 min/it, 1024 envs 0.475 min/it (1.81x for 2x data).
