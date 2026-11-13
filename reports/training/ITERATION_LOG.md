@@ -182,3 +182,12 @@ every moving vehicle is an IDM agent. Reference: expert replay 0.952 score / 2.0
   fault (win228: left turn into an oncoming straight car was judged "side, not at fault"). Eval metric only.
 - Selection rule adds off-road <= 2.6 % (BC) in both conditions; watch progress (< 0.85 = slowing down).
 - Self-check: expert return 1.447, expert collision windows 6.2 %, at-fault 2.1 %.
+- Result round 10 (`runs/sim_v3/rl10`, 900 its, started 2026-11-13 06:53, ~227 min): passing checkpoints 350 / 500 / 650;
+  best mean rl_00350. Same judge (incl. the turning-yield rule) for R9 rl_00600:
+  | policy | replay | reactive |
+  |---|---|---|
+  | R9 rl_00600 | 0.874 / 3.3 % / 13.2 % / 1.5 % / 0.92 / 85 % | 0.847 / 2.9 % / 7.3 % / 1.8 % / 0.88 / 79 % |
+  | R10 rl_00350 | 0.838 / 3.3 % / 15.0 % / 0.7 % / 0.87 / 81 % | 0.830 / 2.9 % / 6.2 % / 1.5 % / 0.87 / 79 % |
+  No slowdown (progress 0.85-0.88) and slightly less off-road / reactive collision, but lower score; R9 rl_00600 stays
+  the best. The target cases are not fixed: InvadingTurn win189/191 still fail in both conditions (also 258/260).
+  Reactive at-fault contacts with oncoming cars 4 -> 2, stopped-car contacts 3 -> 6.
