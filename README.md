@@ -27,7 +27,7 @@ SNU 관악 캠퍼스(윗공대–아랫공대) 로보택시의 주행 정책을 
 
 ## 설치 (Ubuntu, Python 3.10, CUDA GPU)
 ```bash
-git clone https://github.com/Yong-m/SNU_Tak.git plant2 && cd plant2
+git clone https://github.com/SNU-Tak/SNU_Tak_RL.git plant2 && cd plant2
 conda create -n plant2 python=3.10 -y && conda activate plant2
 pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124
 pip install -r drivesim/requirements-train.txt
