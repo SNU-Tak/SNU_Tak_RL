@@ -216,3 +216,9 @@ every moving vehicle is an IDM agent. Reference: expert replay 0.952 score / 2.0
 - Fix: third_party/policyflow updates the proximal policy on skipped steps too; train_rl.py imports that copy
   (IsaacLab/PolicyFlow, used by the rack-insertion RL, still has the bug). 12-iteration check: 0 all-skipped iterations.
 - Timing (12 its, GPU alone): 512 envs 0.262 min/it, 1024 envs 0.475 min/it (1.81x for 2x data).
+
+## Round 12: `runs/sim_v3/rl12` (R10 reward + both sim fixes + dual-clip PPO c=3, KL-skip off), 2026-11-13 15:43-19:48
+- 0 stalled iterations (max KL 1.06 once, training continued). Passing: 500 / 600 / 650 / 700 / 750 / 850 / 900.
+- Best mean: rl_00600 (0.859): replay 0.873 / 2.2 % / 13.2 % / 0.4 % / 0.89 / 82 %, reactive 0.846 / 2.9 % / 5.1 % / 0.7 % / 0.88 / 79 %.
+  Same env (both fixes): R9 rl_00600 0.881 / 2.9 % | 0.844 / 4.8 %, R11 best 0.861 / 2.9 % | 0.825 / 3.7 %.
+  -> best checkpoint so far; reactive at-fault stays <= 3.7 % from iteration 300 on.
