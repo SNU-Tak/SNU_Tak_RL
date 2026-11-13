@@ -191,3 +191,19 @@ every moving vehicle is an IDM agent. Reference: expert replay 0.952 score / 2.0
   No slowdown (progress 0.85-0.88) and slightly less off-road / reactive collision, but lower score; R9 rl_00600 stays
   the best. The target cases are not fixed: InvadingTurn win189/191 still fail in both conditions (also 258/260).
   Reactive at-fault contacts with oncoming cars 4 -> 2, stopped-car contacts 3 -> 6.
+
+## Sim fix: late-agent insertion (2026-11-13)
+- win258 (ParkedObstacleTwoWays): the log keeps only objects in range of the expert, so a parked car in the ego's lane
+  appears at t = 2.9 s. The ego lagged its log by > 5 m, so scene-consistent insertion held the car (and the oncoming
+  cars) back; the policy saw an empty road, sped up, and the car was inserted 4 m ahead at 18 m/s -> unavoidable hit.
+  (Earlier "no contact partner visible < 2 s" used LOG appearance, not sim insertion, and missed this.)
+- Fix (`PlantEnv._release`): also insert an agent whose distance to the ego > max(15 m, 3 s x (ego + agent speed)).
+  Self-check: held-back agent-steps 231 -> 35.
+- Re-evaluation (same 273 windows; old rule -> new rule; score / at-fault / collision / off-road / progress):
+  | policy | replay | reactive |
+  |---|---|---|
+  | R9 rl_00600 | 0.874 / 3.3 % / 13.2 % / 1.5 % / 0.92 -> 0.881 / 2.9 % / 12.5 % / 1.1 % / 0.91 | 0.847 / 2.9 % / 7.3 % / 1.8 % / 0.88 -> 0.844 / 4.8 % / 8.4 % / 1.5 % / 0.89 |
+  | R10 rl_00350 | 0.838 / 3.3 % / 15.0 % / 0.7 % / 0.87 -> 0.837 / 3.7 % / 15.4 % / 0.7 % / 0.87 | 0.830 / 2.9 % / 6.2 % / 1.5 % / 0.87 -> 0.828 / 3.7 % / 7.3 % / 1.1 % / 0.87 |
+  At-fault contacts with a partner visible in the sim < 2 s: R9 reactive 4/11 -> 0/12, R10 reactive 3/9 -> 0/9.
+  Under the corrected env neither checkpoint passes the selection rule (reactive at-fault 4.8 % / 3.7 %): both were
+  trained with agents held back (sparser traffic when the ego lags), so they now meet traffic they never trained with.

@@ -107,6 +107,7 @@ TTC_HORIZON, TTC_DT, TTC_MIN, STICKY_TTC = 3.0, 0.1, 0.95, 0.5
 # background agents (DriveRL A.1.2, 2.1.2)
 BRAKE_CAND, BRAKE_TRIG, BRAKE_DECEL, BRAKE_LAT = 0.03, 0.05, 10.0, 3.0
 INSERT_DIST, INSERT_YAW = 5.0, 0.35
+INSERT_FAR_MIN, INSERT_FAR_T = 15.0, 3.0  # ours: also insert an agent this far from the ego [m] / [s x closing speed]
 PLANT_CLASS = (1.0, 2.0, 3.0, 3.0)   # minisim type (vehicle, pedestrian, bicycle, static) -> PlanT class
 RAY_SAMPLES = ObsConfig().ray_samples
 RANGE, FRONT = 50.0, 2.0             # PlanT: objects inside x^2/FRONT^2 + y^2 <= RANGE^2 (x > 0), circle behind
@@ -474,16 +475,22 @@ class PlantEnv(VecEnv):
         """Scene-consistent insertion (2.1.2): an agent absent at the start step is made valid at the first step
         where it is in the log, the ego is within 5 m / 0.35 rad of its logged pose, and the agent's box overlaps
         neither the ego nor a visible agent. (Two agents released on the same step are not tested against each
-        other: logged agents do not overlap.)"""
+        other: logged agents do not overlap.)
+        Ours: an agent far enough from the ego -- distance > max(INSERT_FAR_MIN, INSERT_FAR_T x (ego + agent speed))
+        -- is inserted even when the ego is off its logged pose. Agents appear late mostly because the log only keeps
+        objects in range of the expert; holding them until the ego matches the log hid e.g. a parked car in the
+        ego's lane until the ego was 4 m from it (win258)."""
         b, sc, t = self.bank, self.sc, self.t
-        _, lv = logged_agents(b, sc, t)
+        lg, lv = logged_agents(b, sc, t)
         new = lv & ~self.released
         if not bool(new.any()):
             return
         L = b.ego_log[sc, t.clamp(max=b.T - 1)]
         near = (torch.hypot(self.x - L[:, 0], self.y - L[:, 1]) < INSERT_DIST) & \
             (wrap_angle(self.yaw - L[:, 2]).abs() < INSERT_YAW)
-        new &= near[:, None]
+        far = torch.hypot(lg[..., 0] - self.x[:, None], lg[..., 1] - self.y[:, None]) > \
+            (INSERT_FAR_T * (self.v[:, None] + torch.hypot(lg[..., 3], lg[..., 4]))).clamp(min=INSERT_FAR_MIN)
+        new &= near[:, None] | far
         if not bool(new.any()):
             return
         ag, av = self.agent_state()
