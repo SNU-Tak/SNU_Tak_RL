@@ -82,6 +82,6 @@ ROS(map, 오른손 좌표계)와 연결할 때는 y와 yaw 부호를 바꿔야 �
 라운드 9 RL 600(`runs/sim_v3/rl9/rl_00600.pt`)이 선택 규칙을 통과한 최고 체크포인트입니다 (라운드 10의 새 과실 판정으로 재평가해도 통과, 라운드 10 최고 rl_00350보다 높음).
 라운드 9 체크포인트는 아직 Drive 묶음에 없습니다. 라운드별 변화는 아래 기록을 보세요.
 자세한 내용:
-[reports/training/ITERATION_LOG.md](reports/training/ITERATION_LOG.md)(라운드 1~8),
+[reports/training/ROUNDS_6_TO_10.md](reports/training/ROUNDS_6_TO_10.md)(라운드 6~10 정리), [reports/training/ITERATION_LOG.md](reports/training/ITERATION_LOG.md)(전체 기록),
 [reports/training/ROUND7_RESULTS.md](reports/training/ROUND7_RESULTS.md).
 선택 규칙: 반응 차량 과실 충돌 3.0 % 이하, 로그 재생 과실 충돌 5.5 % 이하, 오프로드 2.6 % 이하(라운드 10부터)인 체크포인트 중 두 조건의 평균 점수가 가장 높은 것.
