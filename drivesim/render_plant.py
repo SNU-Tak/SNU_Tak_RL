@@ -134,14 +134,18 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--reactive", type=int, default=1)
     ap.add_argument("--tokens", nargs="*", default=None, help="render these scenario tokens instead of auto-picking")
+    ap.add_argument("--sources", default="plant", choices=("plant", "plant_snu", "all"))
+    ap.add_argument("--subset", default="all", choices=("all", "plant", "snu"), help="auto-pick among these windows only")
     A = ap.parse_args()
     os.makedirs(A.out, exist_ok=True)
     cfg = SimConfig()
-    toks = P.select_tokens(A.data, "plant")
+    toks = P.select_tokens(A.data, A.sources)
     _, va = P.route_split(toks)
     bank = load_subset(A.data, [toks[i] for i in va], cfg, verbose=False)
     P.use_ego_size(bank)
     ids = P.moving_ids(bank, range(bank.S)) if not A.tokens else [bank.tokens.index(t) for t in A.tokens]
+    if A.subset != "all" and not A.tokens:
+        ids = [i for i in ids if P.is_snu(bank.tokens[i]) == (A.subset == "snu")]
     names, recs = [], []
     for spec in A.ckpt:
         name, path = spec.split("=", 1)

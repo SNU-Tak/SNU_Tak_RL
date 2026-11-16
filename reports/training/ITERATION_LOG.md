@@ -222,3 +222,14 @@ every moving vehicle is an IDM agent. Reference: expert replay 0.952 score / 2.0
 - Best mean: rl_00600 (0.859): replay 0.873 / 2.2 % / 13.2 % / 0.4 % / 0.89 / 82 %, reactive 0.846 / 2.9 % / 5.1 % / 0.7 % / 0.88 / 79 %.
   Same env (both fixes): R9 rl_00600 0.881 / 2.9 % | 0.844 / 4.8 %, R11 best 0.861 / 2.9 % | 0.825 / 3.7 %.
   -> best checkpoint so far; reactive at-fault stays <= 3.7 % from iteration 300 on.
+
+## Round 13 (`runs/sim_v4`, PlanT + SNU campus data), 2026-11-16 09:58-14:53
+- Data: sim_v4 = sim_v3 + 6,140 SNU windows (254 routes on snu_eng_upper v2), --sources plant_snu (15,051 windows).
+  BC retrained on sim_v4 (60k steps), RL as round 12 (R10 reward, both sim fixes, dual-clip), 512 envs, 900 its.
+- 0 stalled iterations. Passing (PlanT val): 250 / 300 / 450 / 750 / 900. Best mean: rl_00450.
+  | policy | PlanT replay | PlanT reactive | SNU replay (118) | SNU reactive (118) |
+  |---|---|---|---|---|
+  | BC v4 | 0.842 / 2.9 % / 2.9 % off / 0.89 | 0.831 / 4.8 % / 2.9 % / 0.90 | 0.784 / 4.2 % / 1.7 % / 0.83 | 0.778 / 3.4 % / 2.5 % / 0.82 |
+  | RL v4 450 | 0.871 / 2.6 % / 0.4 % / 0.89 | 0.857 / 2.9 % / 0.7 % / 0.89 | 0.791 / 5.1 % / 0.0 % / 0.83 | 0.834 / 2.5 % / 0.0 % / 0.85 |
+  (score / at-fault / off-road / progress). PlanT results match round 12 (adding SNU data did not hurt); on SNU, RL
+  removes off-road and lowers reactive at-fault; replay at-fault 5 -> 6 of 118 windows (noise).
