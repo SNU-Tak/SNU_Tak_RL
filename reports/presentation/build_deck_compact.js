@@ -138,7 +138,7 @@ const rr = R.bc.reactive, qr = R.rl.reactive, rp = R.bc.replay, qp = R.rl.replay
 const big = [
   [`${rr.at_fault.toFixed(1)} → ${qr.at_fault.toFixed(1)} %`, "at-fault collisions", "reactive traffic"],
   [`${rr.offroad.toFixed(1)} → ${qr.offroad.toFixed(1)} %`, "off-road", "reactive traffic"],
-  [`${rr.progress.toFixed(0)} → ${qr.progress.toFixed(0)} %`, "route progress", "unchanged"],
+  [`${rr.progress.toFixed(0)} → ${qr.progress.toFixed(0)} %`, "route progress", "about the same"],
 ];
 big.forEach(([v, l, d], i) => {
   const y = 1.45 + i * 1.8;
@@ -146,15 +146,16 @@ big.forEach(([v, l, d], i) => {
   tb(s, v, { x: 0.85, y: y + 0.15, w: 3.6, h: 0.75, bold: true, fontSize: 34, color: i < 2 ? C.accent2 : C.accent1 });
   tb(s, `${l} · ${d}`, { x: 0.85, y: y + 0.98, w: 3.6, h: 0.4, fontSize: 15, color: C.accent6 });
 });
-const v = D.videos[0];
+const v = D.videos[1], SN = D.results_snu;
 s.addMedia({ type: "video", path: path.join(HERE, v.path), cover: "data:image/png;base64," + fs.readFileSync(path.join(HERE, v.cover)).toString("base64"),
   x: 5.0, y: 1.45, w: 7.7, h: 3.13, objectName: "video" });
-tb(s, "Construction obstacle: BC (left) crashes, RL (right) drives through", { x: 5.0, y: 4.75, w: 7.7, h: 0.4, bold: true, fontSize: 16, color: C.text2 });
+tb(s, "Our campus map: BC (left) collides, RL (right) passes safely", { x: 5.0, y: 4.75, w: 7.7, h: 0.4, bold: true, fontSize: 16, color: C.text2 });
 tb(s, bullets([
-  `${R.n_windows} held-out scenarios, reactive traffic; dashed box = expert at the same time`,
-  "Next: retrain with our campus data, then closed-loop tests in CARLA",
+  `Cards: ${R.n_windows} held-out public scenarios, reactive traffic`,
+  `Campus (${SN.n_windows} held-out): at-fault ${SN.bc.reactive.at_fault.toFixed(1)} → ${SN.rl.reactive.at_fault.toFixed(1)} %, off-road ${SN.bc.reactive.offroad.toFixed(1)} → ${SN.rl.reactive.offroad.toFixed(1)} %`,
+  "Next: closed-loop tests in CARLA on the campus validation routes",
 ]), { x: 5.0, y: 5.25, w: 7.7, h: 1.4, fontSize: 15 });
-s.addNotes(`(40초) 결과입니다. 검증 시나리오 ${R.n_windows}개, 반응형 교통에서 과실 충돌이 ${rr.at_fault.toFixed(1)}%에서 ${qr.at_fault.toFixed(1)}%로, 오프로드가 ${rr.offroad.toFixed(1)}%에서 ${qr.offroad.toFixed(1)}%로 줄었고 경로 진행률은 그대로입니다. 영상은 공사 장애물 장면인데, 왼쪽 모방학습 정책은 부딪히고 오른쪽 강화학습 정책은 통과합니다. 지금은 우리 캠퍼스 데이터를 넣어 다시 학습하고 있고, 다음은 CARLA에서 폐루프로 검증할 예정입니다.`);
+s.addNotes(`(40초) 결과입니다. 공개 데이터 검증 시나리오 ${R.n_windows}개, 반응형 교통에서 과실 충돌이 ${rr.at_fault.toFixed(1)}%에서 ${qr.at_fault.toFixed(1)}%로, 오프로드가 ${rr.offroad.toFixed(1)}%에서 ${qr.offroad.toFixed(1)}%로 줄었고 경로 진행률은 거의 같습니다. 캠퍼스 검증 시나리오 ${SN.n_windows}개에서도 과실 충돌이 ${SN.bc.reactive.at_fault.toFixed(1)}%에서 ${SN.rl.reactive.at_fault.toFixed(1)}%로, 오프로드는 0%가 됐습니다. 영상은 우리 캠퍼스 맵 장면으로, 왼쪽 모방학습 정책은 부딪히고 오른쪽 강화학습 정책은 안전하게 지나갑니다. 다음은 CARLA 캠퍼스 검증 경로에서 폐루프로 확인할 예정입니다.`);
 
 (async () => {
   await pres.writeFile({ fileName: OUT });

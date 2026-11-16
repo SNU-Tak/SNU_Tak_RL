@@ -1,8 +1,10 @@
 [
- {"path": "videos/first_fails_last_ok.mp4", "cover": "figs/first_fails_last_ok_cover.png",
-  "title": "공사 장애물 (ConstructionObstacle, Town12)",
-  "desc": "BC는 차선 위 공사 장애물에 충돌, RL은 같은 장면을 충돌 없이 통과. 반응형 차량, 점선 = 같은 시점의 전문가 위치"},
- {"path": "videos/avoidance.mp4", "cover": "figs/avoidance_cover.png",
-  "title": "사고 차량 회피 (Accident, Town12)",
-  "desc": "전문가가 1.5 m 이상 경로를 벗어나는 회피 장면. 둘 다 통과, RL이 조금 더 낮은 속도로 지나감"}
+ {"path": "videos/v4_plant_bcfail.mp4", "cover": "figs/v4_plant_bcfail_cover.png",
+  "title": "양방향 도로 사고 차량 (AccidentTwoWays, Town12)",
+  "desc": "BC는 사고 지점에서 과실 충돌, RL은 충돌 없이 통과. 반응형 차량, 점선 = 같은 시점의 전문가 위치, 별 = 목표"},
+ {"path": "videos/v4_snu_bcfail.mp4", "cover": "figs/v4_snu_bcfail_cover.png",
+  "title": "SNU 캠퍼스 곡선 구간",
+  "desc": "앞의 차량과 맞물리는 구간에서 BC는 충돌, RL은 속도를 조절해 충돌 없이 통과 (SNU 검증 창, 반응형 차량)"},
+ {"path": "videos/v4_plant_avoid.mp4", "cover": "figs/v4_plant_avoid_cover.png",
+  "title": "경로 이탈 회피 장면", "desc": "전문가가 경로를 1.5 m 이상 벗어나는 회피 장면, BC와 RL 모두 통과"}
 ]

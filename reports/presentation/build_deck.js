@@ -230,8 +230,9 @@ tr.forEach(([h, items], i) => {
 s.addChart(pres.charts.LINE, [
   { name: "반응형 과실 충돌 (%)", labels: D.curve.iters, values: D.curve.reac_fault },
   { name: "로그 재생 과실 충돌 (%)", labels: D.curve.iters, values: D.curve.rep_fault },
+  ...(D.curve.snu_reac_fault ? [{ name: "SNU 반응형 과실 충돌 (%)", labels: D.curve.iters, values: D.curve.snu_reac_fault }] : []),
 ], {
-  x: 0.6, y: 4.55, w: 12.1, h: 2.4, chartColors: [HEX.teal, HEX.navy], lineSize: 2, lineDataSymbolSize: 5,
+  x: 0.6, y: 4.55, w: 12.1, h: 2.4, chartColors: [HEX.teal, HEX.navy, HEX.coral], lineSize: 2, lineDataSymbolSize: 5,
   showTitle: true, title: `RL 학습 중 검증 과실 충돌률 (${D.curve.name})`, titleFontSize: 13, titleColor: HEX.navy,
   catAxisLabelFontSize: 10, catAxisLabelColor: HEX.grey, valAxisLabelFontSize: 10, valAxisLabelColor: HEX.grey,
   valGridLine: { color: HEX.grid, size: 0.5 }, catGridLine: { style: "none" }, showLegend: true, legendPos: "r", legendFontSize: 11, ...chartText,
@@ -257,25 +258,35 @@ rw.forEach(([n, h, d, r], i) => {
 
 // ---------------------------------------------------------------- 11. results
 pres.addSection({ title: "결과" });
-s = S("결과");
-s.addText(`결과: BC 대비 RL (${D.results.rl_name})`, { placeholder: "title" });
-const R = D.results, rp = R.bc.replay, rr = R.bc.reactive, qp = R.rl.replay, qr = R.rl.reactive;
-const charts = [
-  ["주행 완수 (%)", ["목표 도달\n로그 재생", "목표 도달\n반응형", "경로 진행률\n로그 재생", "경로 진행률\n반응형"],
-   [rp.goal, rr.goal, rp.progress, rr.progress], [qp.goal, qr.goal, qp.progress, qr.progress], 105],
-  ["안전 (%)", ["과실 충돌\n로그 재생", "과실 충돌\n반응형", "오프로드\n로그 재생", "오프로드\n반응형"],
-   [rp.at_fault, rr.at_fault, rp.offroad, rr.offroad], [qp.at_fault, qr.at_fault, qp.offroad, qr.offroad], 5],
-];
-charts.forEach(([h, labels, bcv, rlv, vmax], i) => {
-  s.addChart(pres.charts.BAR, [{ name: "BC", labels, values: bcv }, { name: "RL", labels, values: rlv }], {
-    x: 0.6 + i * 6.15, y: 1.35, w: 5.95, h: 4.3, barDir: "col", barGapWidthPct: 60, chartColors: [HEX.grey, i ? HEX.coral : HEX.teal],
-    showTitle: true, title: `${h}, 검증 창 ${R.n_windows}개`, titleFontSize: 14, titleColor: HEX.navy,
-    showValue: true, dataLabelPosition: "outEnd", dataLabelFontSize: 11, dataLabelColor: HEX.navy, dataLabelFormatCode: "0.0",
-    catAxisLabelFontSize: 11, catAxisLabelColor: HEX.navy, valAxisHidden: true, valAxisMinVal: 0, valAxisMaxVal: vmax,
-    valGridLine: { style: "none" }, catGridLine: { style: "none" }, showLegend: true, legendPos: "t", legendFontSize: 11, ...chartText,
+function resultSlide(title, R, notes) {
+  const s = S("결과");
+  s.addText(title, { placeholder: "title" });
+  const rp = R.bc.replay, rr = R.bc.reactive, qp = R.rl.replay, qr = R.rl.reactive;
+  const charts = [
+    ["주행 완수 (%)", ["목표 도달\n로그 재생", "목표 도달\n반응형", "경로 진행률\n로그 재생", "경로 진행률\n반응형"],
+     [rp.goal, rr.goal, rp.progress, rr.progress], [qp.goal, qr.goal, qp.progress, qr.progress], 105],
+    ["안전 (%)", ["과실 충돌\n로그 재생", "과실 충돌\n반응형", "오프로드\n로그 재생", "오프로드\n반응형"],
+     [rp.at_fault, rr.at_fault, rp.offroad, rr.offroad], [qp.at_fault, qr.at_fault, qp.offroad, qr.offroad], 6],
+  ];
+  charts.forEach(([h, labels, bcv, rlv, vmax], i) => {
+    s.addChart(pres.charts.BAR, [{ name: "BC", labels, values: bcv }, { name: "RL", labels, values: rlv }], {
+      x: 0.6 + i * 6.15, y: 1.35, w: 5.95, h: 4.3, barDir: "col", barGapWidthPct: 60, chartColors: [HEX.grey, i ? HEX.coral : HEX.teal],
+      showTitle: true, title: `${h}, 검증 창 ${R.n_windows}개`, titleFontSize: 14, titleColor: HEX.navy,
+      showValue: true, dataLabelPosition: "outEnd", dataLabelFontSize: 11, dataLabelColor: HEX.navy, dataLabelFormatCode: "0.0",
+      catAxisLabelFontSize: 11, catAxisLabelColor: HEX.navy, valAxisHidden: true, valAxisMinVal: 0, valAxisMaxVal: vmax,
+      valGridLine: { style: "none" }, catGridLine: { style: "none" }, showLegend: true, legendPos: "t", legendFontSize: 11, ...chartText,
+    });
   });
-});
-tb(s, bullets(D.results.notes), { x: 0.6, y: 5.85, w: 12.1, h: 1.2, fontSize: 14 });
+  tb(s, bullets(notes), { x: 0.6, y: 5.85, w: 12.1, h: 1.2, fontSize: 14 });
+}
+resultSlide(`결과: PlanT 검증 창 (${D.results.rl_name})`, D.results, D.results.notes);
+if (D.results_snu) {
+  const B = D.results_snu.bc, L = D.results_snu.rl;
+  resultSlide("결과: SNU 캠퍼스 검증 창", D.results_snu, [
+    `반응형 과실 충돌 ${B.reactive.at_fault.toFixed(1)} → ${L.reactive.at_fault.toFixed(1)} %, 오프로드 ${B.reactive.offroad.toFixed(1)} → ${L.reactive.offroad.toFixed(1)} %`,
+    `로그 재생 과실 충돌은 ${B.replay.at_fault.toFixed(1)} → ${L.replay.at_fault.toFixed(1)} % (창 ${D.results_snu.n_windows}개라 1개 = ${(100 / D.results_snu.n_windows).toFixed(2)} %p, 잡음 범위)`,
+  ]);
+}
 
 // ---------------------------------------------------------------- 12. videos
 s = S("결과");

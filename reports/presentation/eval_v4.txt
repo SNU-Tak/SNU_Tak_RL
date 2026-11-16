@@ -1,0 +1,9 @@
+{'plant': 273, 'snu': 118}
+plant:sim_v4/bc/last.pt replay score 0.842 / at_fault 0.029 / collision 0.154 / offroad 0.029 / progress_ratio 0.890 / goal 0.850
+plant:sim_v4/bc/last.pt reactive score 0.831 / at_fault 0.048 / collision 0.055 / offroad 0.029 / progress_ratio 0.895 / goal 0.839
+snu:sim_v4/bc/last.pt replay score 0.784 / at_fault 0.042 / collision 0.127 / offroad 0.017 / progress_ratio 0.828 / goal 0.839
+snu:sim_v4/bc/last.pt reactive score 0.778 / at_fault 0.034 / collision 0.059 / offroad 0.025 / progress_ratio 0.822 / goal 0.814
+plant:sim_v4/rl/rl_00450.pt replay score 0.871 / at_fault 0.026 / collision 0.139 / offroad 0.004 / progress_ratio 0.893 / goal 0.850
+plant:sim_v4/rl/rl_00450.pt reactive score 0.857 / at_fault 0.029 / collision 0.044 / offroad 0.007 / progress_ratio 0.887 / goal 0.832
+snu:sim_v4/rl/rl_00450.pt replay score 0.791 / at_fault 0.051 / collision 0.119 / offroad 0.000 / progress_ratio 0.829 / goal 0.831
+snu:sim_v4/rl/rl_00450.pt reactive score 0.834 / at_fault 0.025 / collision 0.051 / offroad 0.000 / progress_ratio 0.854 / goal 0.831
