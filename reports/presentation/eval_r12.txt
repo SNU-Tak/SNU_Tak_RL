@@ -1,0 +1,4 @@
+bc/last.pt replay   score 0.850 / at_fault 0.037 / collision 0.139 / offroad 0.022 / progress_ratio 0.900 / goal 0.853
+bc/last.pt reactive score 0.827 / at_fault 0.040 / collision 0.070 / offroad 0.018 / progress_ratio 0.878 / goal 0.799
+rl12/rl_00600.pt replay   score 0.873 / at_fault 0.022 / collision 0.132 / offroad 0.004 / progress_ratio 0.892 / goal 0.824
+rl12/rl_00600.pt reactive score 0.846 / at_fault 0.029 / collision 0.051 / offroad 0.007 / progress_ratio 0.878 / goal 0.795

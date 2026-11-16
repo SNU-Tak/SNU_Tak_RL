@@ -1,0 +1,181 @@
+{
+ "date": "2026-11-16",
+ "data": {
+  "plant_windows": 8911,
+  "snu_windows": 6140,
+  "snu_moving": 4719,
+  "top_types": [
+   [
+    "VehicleTurningRoute",
+    1178
+   ],
+   [
+    "DynamicObjectCrossing",
+    626
+   ],
+   [
+    "OppositeVehicleRunningRedLight",
+    528
+   ],
+   [
+    "VehicleTurningRoutePedestrian",
+    425
+   ],
+   [
+    "SignalizedJunctionRightTurn",
+    392
+   ],
+   [
+    "HazardAtSideLaneTwoWays",
+    374
+   ],
+   [
+    "HighwayCutIn",
+    305
+   ],
+   [
+    "MergerIntoSlowTrafficV2",
+    298
+   ],
+   [
+    "HazardAtSideLane",
+    288
+   ],
+   [
+    "ParkedObstacle",
+    259
+   ],
+   [
+    "SignalizedJunctionLeftTurn",
+    255
+   ],
+   [
+    "HardBreakRoute",
+    240
+   ]
+  ]
+ },
+ "curve": {
+  "name": "라운드 12",
+  "iters": [
+   "50",
+   "100",
+   "150",
+   "200",
+   "250",
+   "300",
+   "350",
+   "400",
+   "450",
+   "500",
+   "550",
+   "600",
+   "650",
+   "700",
+   "750",
+   "800",
+   "850",
+   "900"
+  ],
+  "reac_fault": [
+   2.6,
+   4.4,
+   5.5,
+   4.8,
+   4.0,
+   3.3,
+   2.9,
+   3.3,
+   3.3,
+   2.2,
+   3.7,
+   2.9,
+   2.9,
+   2.6,
+   2.9,
+   3.7,
+   2.9,
+   2.9
+  ],
+  "rep_fault": [
+   1.8,
+   2.6,
+   2.9,
+   2.6,
+   2.6,
+   2.6,
+   2.9,
+   2.2,
+   2.6,
+   2.6,
+   2.9,
+   2.2,
+   2.2,
+   1.5,
+   2.2,
+   2.9,
+   1.8,
+   1.1
+  ]
+ },
+ "results": {
+  "rl_name": "라운드 12 RL 600",
+  "n_windows": 273,
+  "bc": {
+   "replay": {
+    "goal": 85.3,
+    "progress": 90.0,
+    "at_fault": 3.7,
+    "offroad": 2.2,
+    "collision": 13.9,
+    "score": 0.85
+   },
+   "reactive": {
+    "goal": 79.9,
+    "progress": 87.8,
+    "at_fault": 4.0,
+    "offroad": 1.8,
+    "collision": 7.0,
+    "score": 0.827
+   }
+  },
+  "rl": {
+   "replay": {
+    "goal": 82.4,
+    "progress": 89.2,
+    "at_fault": 2.2,
+    "offroad": 0.4,
+    "collision": 13.2,
+    "score": 0.873
+   },
+   "reactive": {
+    "goal": 79.5,
+    "progress": 87.8,
+    "at_fault": 2.9,
+    "offroad": 0.7,
+    "collision": 5.1,
+    "score": 0.846
+   }
+  },
+  "notes": [
+   "반응형 과실 충돌 4.0 → 2.9 %, 로그 재생 3.7 → 2.2 % (검증 창 1개 = 0.37 %p)",
+   "목표 도달은 로그 재생 -2.9 %p, 반응형 -0.4 %p; 오프로드 1.8 → 0.7 % (반응형)"
+  ]
+ },
+ "videos": [
+  {
+   "path": "videos/first_fails_last_ok.mp4",
+   "cover": "figs/first_fails_last_ok_cover.png",
+   "title": "공사 장애물 (ConstructionObstacle, Town12)",
+   "desc": "BC는 차선 위 공사 장애물에 충돌, RL은 같은 장면을 충돌 없이 통과. 반응형 차량, 점선 = 같은 시점의 전문가 위치"
+  },
+  {
+   "path": "videos/avoidance.mp4",
+   "cover": "figs/avoidance_cover.png",
+   "title": "사고 차량 회피 (Accident, Town12)",
+   "desc": "전문가가 1.5 m 이상 경로를 벗어나는 회피 장면. 둘 다 통과, RL이 조금 더 낮은 속도로 지나감"
+  }
+ ],
+ "frame": "sim_frame.png",
+ "next_snu": "PlanT + SNU 15,051개 창으로 BC를 다시 학습한 뒤 같은 RL 설정으로 학습 중. SNU 검증 창을 따로 평가하고, 배포 입력 30 km/h가 학습 분포 안으로 들어옴"
+}
