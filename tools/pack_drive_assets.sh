@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pack the files that are too big for git (dataset, checkpoints) into tarballs for Google Drive, with sha256 sums.
 # Usage: tools/pack_drive_assets.sh [out_dir (exports/drive)] [bundle ...]   bundles: sim_v3 init sim_v3_ckpt snu_v2 sim_v4_ckpt (default: the first three)
-# Then upload <out_dir>/*.tar and put each Drive link into ASSETS.md (the sums are in <out_dir>/SHA256SUMS).
+# Then upload <out_dir>/*.tar and put each Drive link into ASSETS.md.
 # RL8 (env): the round-8 checkpoint to ship (runs/sim_v3/rl8/last.pt).
 set -eo pipefail
 cd "$(dirname "$0")/.."
