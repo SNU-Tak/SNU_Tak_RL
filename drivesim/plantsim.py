@@ -12,14 +12,16 @@ Token order in the transformer is PlanT's [plan x2, BEV, speed limit, route, obj
 ego speed is added to the speed-limit token and the destination to the route token through zero-initialised
 layers, so a loaded checkpoint starts out computing exactly what it was trained to.
 
-Reward, per 0.2 s decision = DriveRL's (arXiv 2609.06055, appendix A.4), nothing added:
-    r = h + (1 - d) * g + (1/H) * prod_k q_k,   H = (T - 1) / DECISION = 75,   d = [hard event this decision]
-  h  collision: -1 for a NEW contact of the ego box with any agent box (whoever is at fault, rear-ended included)
-     while the ego moves > 0.05 m/s (nuplan_collision.py); off-road (minisim's judge): -2 (1 + 5 tanh(2 clamp(v/40,
-     0, 1))) (base -2 from the paper, speed scale off_road.py:211-217). Both end the episode; that step pays h only.
+Reward, per 0.2 s decision = DriveRL's (arXiv 2609.06055, appendix A.4) + our changes (marked 'ours'; summary in
+reports/training/REWARD_AND_SCORE.md):
+    r = h + (1 - d) * (g + shaping) + (1/H) * prod_k q_k,   H = (T - 1) / DECISION = 75,   d = [hard event this decision]
+  h  off-road (minisim's judge): 0.5 (ours) x -2 (1 + 5 tanh(2 clamp(v/40, 0, 1))) (off_road.py:211-217);
+     collision (ours, paper: -1): 2 x the off-road penalty at the decision's max speed, for a NEW contact of the ego
+     box with any agent box (whoever is at fault, rear-ended included) while the ego moves > 0.05 m/s. Both end the episode; that step pays h only.
      No take-back of reward paid earlier. minisim's at-fault flag is kept for the metrics only.
   g  goal: +0.5 once when the ego centre comes within 1.5 m of the goal (tested every 0.1 s sim step); no termination.
      Goal (A.3, goal_position_utils): the expert's logged position at tau in (t_start, T-1], P(tau) ~ tau - t_start + 1.
+  shaping (ours): W_GOALDIST x increment of -(route distance left to the goal)/(distance at start); sums to 1.
   q_k, k in {cross_lane, centerline, curb, comfort, ttc, overspeed}:
      cross_lane  0.4 when the ego box touches a solid lane marking (white / yellow, raster bit 2) (off_road.py:218)
      centerline  1 - 0.25 clamp(d / (d + 1.75 - w/2), 0, 1), d = |lateral offset from the route|, w = ego width;
