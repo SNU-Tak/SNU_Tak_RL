@@ -150,6 +150,14 @@ env = P.PlantEnv(bank, cfg, num_envs=S, randomize=True, reactive_frac=1.0, rest_
 env.reset(torch.arange(S))
 assert (env.v == 0).all() and (env.hist[:, -2] <= 5.0).all() and (env.hist[:, 0:3 * P.N_HIST] == 0).all()
 print("rest starts ok")
+co = env._obs_dict()["critic_observations"]
+assert co.shape == (S, P.CRITIC_OBS_DIM) and torch.isfinite(co).all()
+pr = co[:, P.OBS_DIM:]
+assert (pr[:, 0] == 1).all() and ((pr[:, 1] > 0) & (pr[:, 1] <= 1)).all()     # reactive; time left
+critic0 = P.make_critic("cpu", actor)
+assert all(not p_.requires_grad for p_ in critic0.bev.parameters()), "bev not frozen"
+assert critic0(co).squeeze(-1).shape == (S,), critic0(co).shape
+print("privileged critic ok:", P.PRIV_DIM, "privileged dims,", round(float(pr[:, 15::10].sum(1).mean()), 1), "agents with a 1 s future on average")
 
 # --- reactive agents: an IDM vehicle never drives into a stopped ego
 env = P.PlantEnv(bank, cfg, num_envs=S, project=False, randomize=True, reactive_frac=1.0, front_brake=False)
@@ -190,10 +198,10 @@ print("bc ok", [round(x, 3) for x in L])
 E, R = 8, 4
 env = P.PlantEnv(bank, cfg, num_envs=E)
 rb = ReplayBuffer(memory_size=R, num_envs=E, device="cpu")
-agent = PolicyFlow(models={"actor": actor, "critic": P.make_critic()}, replay_buffer=rb, device="cpu",
+agent = PolicyFlow(models={"actor": actor, "critic": P.make_critic("cpu", actor)}, replay_buffer=rb, device="cpu",
                    cfg={"learning_rate": 3e-5, "mini_batches": 2, "learning_epochs": 1, "action_clip": 0.0,
                         "bc_ref_kl_coef0": 1.0, "bc_ref_kl_min": 0.05})
-agent.init_replay_buffer(P.OBS_DIM, P.OBS_DIM, 2)
+agent.init_replay_buffer(P.CRITIC_OBS_DIM, P.OBS_DIM, 2)
 agent.set_bc_ref_model(copy.deepcopy(actor))
 obs, info = env.reset()
 for _ in range(R):

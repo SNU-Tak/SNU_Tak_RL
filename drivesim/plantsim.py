@@ -104,6 +104,12 @@ HIST_DIM = 3 * N_HIST + 2            # per decision (v [m/s], a / 8, kappa / cur
 KEY_DIM = 4                          # BEV key: scenario index, x, y, yaw (the image is rendered from it, not stored)
 CRITIC_DIM = 3 + 2 * N_ROUTE + N_RAY + 7 * N_OBJ + HIST_DIM
 OBS_DIM = CRITIC_DIM + KEY_DIM
+# privileged critic input (ours; env only, not in the actor): reactive flag, time left, goal distance + reached,
+# sticky comfort / ttc flags, sustained-overspeed timer, the expert's logged position +1/2/3 s, and for the PRIV_AG
+# nearest agents their position +1/2/3 s (log; IDM agents: along their path at the current speed) + valid + braking
+PRIV_AG, PRIV_T = 10, (1.0, 2.0, 3.0)
+PRIV_DIM = 7 + 2 * len(PRIV_T) + PRIV_AG * (3 * len(PRIV_T) + 1)
+CRITIC_OBS_DIM = OBS_DIM + PRIV_DIM
 STOP_V, STOP_CAP = 0.1, 10.0         # "stopped" below this speed [m/s]; time stopped capped [s]
 BEV_PX, BEV_RES = 128, 0.5           # PlanT's BEV: 128 x 128 px at 0.5 m, ego at the centre, ahead = row 0
 DEST_FAR = 100.0                     # no destination in the window (all current data): the token says "far"
@@ -338,22 +344,43 @@ def obs_scale():
 
 
 class Critic(nn.Module):
-    """MLP value net on the fixed-scaled observation. Not running normalisation: the far object slots are ~always
-    empty (std ~ 0), so an object appearing there was blown up by the normaliser and the value loss exploded
-    (scaled loss 0.005 -> 0.3 in 3 updates, i.e. MSE ~3000 on returns of order 1)."""
+    """Value net on [fixed-scaled observation, frozen-ResNet BEV feature -> 64, privileged state]. Not running
+    normalisation: the far object slots are ~always empty (std ~ 0), so an object appearing there was blown up by
+    the normaliser and the value loss exploded (scaled loss 0.005 -> 0.3 in 3 updates, i.e. MSE ~3000 on returns
+    of order 1). The ResNet is a frozen copy of the actor's (BC-trained) BEV encoder."""
 
-    def __init__(self):
+    def __init__(self, bev_encoder=None):
         super().__init__()
+        import copy
+        import timm
         from policyflow_torch.modules import Network
+        from plant_variables import PlanTVariables
         self.register_buffer("scale", obs_scale())
-        self.net = Network(CRITIC_DIM, 1, ["elu", "elu", "elu", "linear"], [512, 256, 128], input_normalization=False)
+        self.register_buffer("bev_colors", torch.tensor(PlanTVariables.bev_colors, dtype=torch.float32))
+        self.bev = copy.deepcopy(bev_encoder) if bev_encoder is not None else \
+            timm.create_model("resnet18", pretrained=False, num_classes=512)
+        for p_ in self.bev.parameters():
+            p_.requires_grad_(False)
+        self.bev_proj = nn.Linear(self.bev.num_classes, 64)
+        self.net = Network(CRITIC_DIM + 64 + PRIV_DIM, 1, ["elu", "elu", "elu", "linear"], [512, 256, 128],
+                           input_normalization=False)
 
-    def forward(self, obs, hidden_state=None):            # the BEV key (scenario index, pose) is not a feature
-        return self.net(obs[:, :CRITIC_DIM] / self.scale)
+    def train(self, mode=True):
+        super().train(mode)
+        self.bev.eval()
+        return self
+
+    def forward(self, obs, hidden_state=None):
+        key = obs[:, CRITIC_DIM:OBS_DIM]                   # the BEV key (scenario index, pose) is not a feature
+        with torch.no_grad():                              # ponytail: the actor renders + encodes the same image;
+            f = self.bev(self.bev_colors[BEV_SOURCE(key).long()].permute(0, 3, 1, 2))   # share it if time matters
+        return self.net(torch.cat([obs[:, :CRITIC_DIM] / self.scale, self.bev_proj(f), obs[:, OBS_DIM:]], 1))
 
 
-def make_critic(device="cpu"):
-    return Critic().to(device)
+def make_critic(device="cpu", actor=None):
+    """``actor``: take its (BC-trained) BEV encoder, frozen."""
+    enc = actor.model["condition"].enc.bev_encoder if actor is not None else None
+    return Critic(enc).to(device)
 
 
 # ----------------------------------------------------------------------------- reward terms (DriveRL A.4)
@@ -673,11 +700,54 @@ class PlantEnv(VecEnv):
         z = torch.zeros(self.num_envs, device=self.device)
         return self._obs_dict(), {"time_outs": z}
 
+    def _privileged(self):
+        """(N, PRIV_DIM), see PRIV_DIM."""
+        b, sc, t, dev = self.bank, self.sc, self.t, self.device
+        T = b.T
+        c, si = torch.cos(self.yaw)[:, None], torch.sin(self.yaw)[:, None]
+        to_ego = lambda px, py: ((px - self.x[:, None]) * c + (py - self.y[:, None]) * si,  # noqa: E731
+                                 -(px - self.x[:, None]) * si + (py - self.y[:, None]) * c)
+        steps = [round(tau / self.cfg.dt) for tau in PRIV_T]
+        base = [self.reactive.float(), (T - 1 - t).float() / (T - 1),
+                (self.goal_s - self.s).clamp(0.0, 100.0) / 50.0, self.goal.float(),
+                self.comf_bad.float(), self.ttc_bad.float(), (self.over_t / OVER_HOLD).clamp(max=2.0)]
+        ef = []
+        for k in steps:
+            L = b.ego_log[sc, (t + k).clamp(max=T - 1)]
+            ex, ey = to_ego(L[:, 0:1], L[:, 1:2])
+            ef += [ex[:, 0] / 20.0, ey[:, 0] / 20.0]
+        ag, av = self.agent_state()
+        d2 = torch.where(av, (ag[..., 0] - self.x[:, None]) ** 2 + (ag[..., 1] - self.y[:, None]) ** 2,
+                         torch.full_like(ag[..., 0], float("inf")))
+        k_ = min(PRIV_AG, d2.shape[1])
+        idx = d2.topk(k_, largest=False).indices                                  # (N, k)
+        g = lambda z: torch.gather(z, 1, idx)  # noqa: E731
+        sel = g(av.float()) * torch.isfinite(g(d2)).float()
+        live = self._live_mask() if self.tab is not None else torch.zeros_like(av)
+        fut = []
+        for k in steps:
+            lg, lv = logged_agents(b, sc, (t + k).clamp(max=T - 1))
+            fx, fy, fv = lg[..., 0], lg[..., 1], (lv & self.released).float()
+            if self.tab is not None and bool(live.any()):
+                p, _ = _path_lookup(self.tab, sc, self.idm_s + self.idm_v * k * self.cfg.dt)
+                fx, fy = torch.where(live, p[..., 0], fx), torch.where(live, p[..., 1], fy)
+                fv = torch.where(live, av.float(), fv)
+            lx, ly = to_ego(g(fx), g(fy))
+            v_ = g(fv) * sel
+            fut += [lx / 50.0 * v_, ly / 50.0 * v_, v_]
+        brk = g((self.brk_cand | self.brk_on).float()) * sel
+        agf = torch.stack(fut + [brk], -1)                                        # (N, k, 3 len(PRIV_T) + 1)
+        if k_ < PRIV_AG:
+            agf = torch.cat([agf, torch.zeros(agf.shape[0], PRIV_AG - k_, agf.shape[2], device=dev)], 1)
+        return torch.cat([torch.stack(base + ef, 1), agf.flatten(1)], 1)
+
     def _obs_dict(self):
         hist = self.hist if hasattr(self, "hist") else hist_from_log(self.bank, self.sc, self.t, self.cfg)  # VecEnv init
         o = plant_obs(self.bank, self.sc, self.x, self.y, self.yaw, self.v, self.s, self.t, hist,
                       agents=self.agent_state())
-        return {"actor_observations": o, "critic_observations": o}
+        if not hasattr(self, "over_t"):                      # VecEnv init: our buffers do not exist yet
+            return {"actor_observations": o, "critic_observations": None}
+        return {"actor_observations": o, "critic_observations": torch.cat([o, self._privileged()], 1)}
 
     def step(self, u):
         dev = self.device

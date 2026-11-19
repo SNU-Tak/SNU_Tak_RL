@@ -93,7 +93,7 @@ if not A.train_encoder:                             # RL trains the condition pr
         p_.requires_grad_(True)
 n_train = sum(p_.numel() for p_ in actor.model.parameters() if p_.requires_grad)
 print(f"actor parameters trained in RL: {n_train / 1e6:.2f} M")
-critic = P.make_critic(A.device)
+critic = P.make_critic(A.device, actor)            # frozen copy of the actor's BC-trained BEV encoder
 actor.init_proximal(beta_prox=0.941)                # PPO-EWMA proximal policy
 rb = ReplayBuffer(memory_size=A.rollouts, num_envs=A.envs, device=A.device)
 agent = PolicyFlow(models={"actor": actor, "critic": critic}, replay_buffer=rb, device=A.device, cfg={
@@ -106,7 +106,7 @@ agent = PolicyFlow(models={"actor": actor, "critic": critic}, replay_buffer=rb, 
     "action_clip": 0.0,                      # no tanh squash: the env clips to [-1, 1] (BC targets reach +-1)
     "bc_ref_kl_coef0": A.kl0, "bc_ref_kl_decay_steps": A.kl_decay, "bc_ref_kl_min": A.kl_min,
     "kl_skip_threshold": A.kl_skip, "dual_clip": A.dual_clip})
-agent.init_replay_buffer(P.OBS_DIM, P.OBS_DIM, 2)
+agent.init_replay_buffer(P.CRITIC_OBS_DIM, P.OBS_DIM, 2)
 if A.ref and A.ref != A.init:                       # e.g. continuing from RL: the KL anchor stays the BC policy
     ref = P.make_actor(A.device, A.ref, std_init=A.std)
     P.no_dropout(ref.model)
