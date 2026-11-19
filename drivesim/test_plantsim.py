@@ -29,11 +29,18 @@ S = bank.S
 sc, t = torch.arange(S), torch.zeros(S, dtype=torch.long)
 obs = P.logged_obs(bank, sc, t)
 assert obs.shape == (S, P.OBS_DIM)
-ego, route, rays, objs = P.split_obs(obs)
+ego, route, rays, objs, hist, key = P.split_obs(obs)
 # 20 points 1 m apart along the route, starting ahead of the ego (planner route: the ego may sit beside it)
 gap = torch.linalg.norm(route[:, 1:] - route[:, :-1], dim=-1)
 assert (gap - 1.0).abs().max() < 0.1 and (route[:, 0, 0] > 0.5).all(), (gap.min(), gap.max(), route[:, 0])
 assert ((objs[..., 0] == 0) | (objs[..., 0] >= 1)).all() and (rays >= 0).all() and (rays <= 30).all()
+bev = P.bev_classes(bank, sc, *bank.ego_log[sc, 0, :3].unbind(-1))
+assert bev.shape == (S, P.BEV_PX, P.BEV_PX)
+on_road = (bev[:, 62:66, 62:66] > 0).flatten(1).float().mean(1)          # the ego stands on road / markings
+assert (on_road > 0.5).float().mean() >= 0.95, on_road
+assert (P.BEV_SOURCE(key) == bev).all()
+assert (hist[:, -1] == 1).all() and (hist[:, -2] >= 0).all()
+print("bev ok: road under the ego in", round(float((on_road > 0.5).float().mean()), 3), "of the windows")
 print("obs ok:", int((objs[..., 0] > 0).sum(1).float().mean()), "objects per window on average")
 
 # --- checkpoint: new ego-speed / destination layers start with zero effect
@@ -43,6 +50,8 @@ c1 = actor.model["condition"](obs)
 o2 = obs.clone()
 o2[:, 0] += 5.0
 o2[:, 2] = 3.0
+h0 = P.CRITIC_DIM - P.HIST_DIM
+o2[:, h0:P.CRITIC_DIM] = torch.randn(S, P.HIST_DIM)
 assert torch.allclose(c1, actor.model["condition"](o2), atol=1e-5)
 print("checkpoint ok")
 
@@ -73,6 +82,7 @@ env = P.PlantEnv(bank, cfg, num_envs=S, project=True)
 env.reset(torch.arange(S))
 ret, alive, eps = torch.zeros(S), torch.ones(S, dtype=torch.bool), {}
 pays, qs = torch.zeros(S), {}
+hist_err = stop_err = 0.0
 while bool(alive.any()):
     _, r, term, info = env.step(P.expert_u(bank, env.sc, env.t, cfg))
     for k, v in env.last_q.items():
@@ -85,7 +95,14 @@ while bool(alive.any()):
         for k, v in e.items():
             eps.setdefault(k, []).append(v[first])
         alive[e["env_index"][first]] = False
+    m_ = alive & (env.t >= 10) & (env.t < bank.T - 2)             # env history = the log's, while replaying
+    if bool(m_.any()):
+        hl = P.hist_from_log(bank, env.sc, env.t, cfg)
+        hist_err = max(hist_err, float((env.hist[:, 0:3 * P.N_HIST:3] - hl[:, 0:3 * P.N_HIST:3]).abs()[m_].mean()))
+        stop_err = max(stop_err, float((env.hist[:, -2] - hl[:, -2]).abs()[m_].mean()))
 ep = {k: torch.cat(v) for k, v in eps.items()}
+print(f"history vs log while replaying: speed {hist_err:.3f} m/s, time stopped {stop_err:.3f} s (mean abs, worst step)")
+assert hist_err < 0.3 and stop_err < 0.5
 coll_pen = ep["collision"] > 0                               # every collision pays collision_penalty (<= -4)
 print({k: round(float(v.mean()), 3) for k, v in ep.items() if k not in ("env_index", "scenario")},
       "return", round(float(ret.mean()), 3), "collision-penalty windows", round(float(coll_pen.float().mean()), 3))
@@ -127,6 +144,12 @@ for _ in range(40):
     assert torch.isfinite(ag[av]).all() and torch.isfinite(env.idm_s).all() and torch.isfinite(env.idm_v).all()
 assert braked > 0 and (env.t_start <= 70).all()
 print(f"insertion / braking ok: braking agent-steps {braked}, held-back agent-steps {held}, releases {rel}")
+
+# --- starts from rest (reactive envs only)
+env = P.PlantEnv(bank, cfg, num_envs=S, randomize=True, reactive_frac=1.0, rest_frac=1.0)
+env.reset(torch.arange(S))
+assert (env.v == 0).all() and (env.hist[:, -2] <= 5.0).all() and (env.hist[:, 0:3 * P.N_HIST] == 0).all()
+print("rest starts ok")
 
 # --- reactive agents: an IDM vehicle never drives into a stopped ego
 env = P.PlantEnv(bank, cfg, num_envs=S, project=False, randomize=True, reactive_frac=1.0, front_brake=False)

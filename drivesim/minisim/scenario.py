@@ -24,6 +24,7 @@ A scenario is one ``.npz`` file, written either by ``scripts/make_synth.py`` or 
 is what keeps a 1,300-scenario bank small; nuPlan exports give every scenario its own key.
 """
 import json
+import os
 
 import numpy as np
 
@@ -69,6 +70,36 @@ def dilate(mask, radius=1):
     return out
 
 
+H5_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
+                      "carla_garage", "birds_eye_view", "maps_2ppm_cv")
+_H5 = {}
+
+
+def bev_classes(meta, raster, raster_origin, res):
+    """PlanT's BEV classes over the scenario raster's pixels (chauffeurnet.py: 0 none, 1 road, 2 sidewalk, 3 lane
+    marking, 4 white broken marking; later ones paint over earlier). CARLA windows: cropped from the same 0.5 m h5
+    the drivable raster came from, so the pixels line up exactly. Others: road from the drivable bits, solid
+    markings as class 3."""
+    town = meta.get("town")
+    if town is None or not os.path.exists(os.path.join(H5_DIR, f"{town}.h5")):
+        c = np.where((raster & 3) >= 2, 1, 0).astype(np.uint8)
+        c[(raster & 4) > 0] = 3
+        return c
+    import h5py
+    if town not in _H5:
+        _H5[town] = h5py.File(os.path.join(H5_DIR, f"{town}.h5"), "r")
+    f = _H5[town]
+    ppm, (ox, oy) = float(f.attrs["pixels_per_meter"]), f.attrs["world_offset_in_meters"]
+    assert abs(ppm * res - 1.0) < 1e-6, (ppm, res)
+    i0 = int(round((raster_origin[0] + meta["origin"][0] - ox) * ppm))
+    j0 = int(round((raster_origin[1] + meta["origin"][1] - oy) * ppm))
+    H, W = raster.shape
+    c = np.zeros((H, W), np.uint8)
+    for k, name in enumerate(("road", "sidewalk", "lane_marking_all", "lane_marking_white_broken"), 1):
+        c[f[name][j0:j0 + H, i0:i0 + W] > 0] = k
+    return c
+
+
 class ScenarioProc:
     """One scenario, preprocessed: route frame, expert actions, the logged ego's progress.
 
@@ -97,13 +128,14 @@ class ScenarioProc:
         # drivable masks, shared per road
         key = self.meta.get("road_key", self.token)
         if roads is not None and key in roads:
-            self.drivable, self.drivable_tol, self.solid = roads[key]
+            self.drivable, self.drivable_tol, self.solid, self.bev = roads[key]
         else:
             drv = (self.raster & 3) >= 1
             self.drivable, self.drivable_tol = drv, dilate(drv, cfg.offroad_tol_px)
             self.solid = (self.raster & 4) > 0
+            self.bev = bev_classes(self.meta, self.raster, self.raster_origin, self.raster_res)
             if roads is not None:
-                roads[key] = (self.drivable, self.drivable_tol, self.solid)
+                roads[key] = (self.drivable, self.drivable_tol, self.solid, self.bev)
 
         # route frame, uniformly spaced
         self.route = resample_polyline(d["route"].astype(np.float64), ROUTE_DS).astype(np.float32)

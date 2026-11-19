@@ -6,11 +6,17 @@ control action u = (a / 8 m/s^2, kappa / 0.25 1/m), decided at 5 Hz and held for
 Observation (flat, so PolicyFlow's replay buffer can hold it), all in the ego frame of PlanT (x forward):
     ego      3      speed [m/s], speed limit [m/s], distance to the destination [m] (capped, see DEST_FAR)
     route    20x2   route points 2.5 m .. 21.5 m ahead, 1 m apart (PlanT's route_original)
-    rays     32     distance to the drivable-area edge [m], up to 30 (minisim's rays; PlanT's BEV slot)
+    rays     32     distance to the drivable-area edge [m], up to 30 (critic only since the BEV is back)
     objects  40x7   [PlanT class, x, y, yaw deg, speed km/h, width, length], PlanT's range ellipse, nearest first
-Token order in the transformer is PlanT's [plan x2, BEV, speed limit, route, objects]: the rays take the BEV slot,
-ego speed is added to the speed-limit token and the destination to the route token through zero-initialised
-layers, so a loaded checkpoint starts out computing exactly what it was trained to.
+    history  17     last 5 decisions newest first (start speed [m/s], a / 8, kappa / curv_scale), time stopped [s],
+                    known flag (0 = history blanked, BC --hist-drop)
+    BEV key  4      scenario index, x, y, yaw: the policy renders PlanT's 128 x 128 BEV (0.5 m, road / sidewalk /
+                    markings / white broken; no objects, as in PlanT 2.0) from the bank's raster bits 3-5 (CARLA h5);
+                    a deployment node sets BEV_SOURCE to its own renderer. Not a critic feature.
+Token order in the transformer is PlanT's [plan x2, BEV, speed limit, route, objects]: the BEV goes through
+PlanT's pretrained ResNet18 again (it was replaced by the rays up to round 13), ego speed and the history are added
+to the speed-limit token and the destination to the route token through zero-initialised layers, so a loaded
+checkpoint starts out computing exactly what it was trained to.
 
 Reward, per 0.2 s decision = DriveRL's (arXiv 2609.06055, appendix A.4) + our changes (marked 'ours'; summary in
 reports/training/REWARD_AND_SCORE.md):
@@ -36,6 +42,8 @@ reports/training/REWARD_AND_SCORE.md):
                  valid agent in front (bearing within 150 deg, not in contact now) in 0.1 s steps to 3 s, 0 in an
                  at-fault collision; sticky: x 0.5 on every decision after the first ttc <= 0.95 (nuplan_ttc.py)
      overspeed   clamp(1 - (v - v_limit) / 2.23, 0, 1) (center_line.py:605-621)
+  overspeed_sustained (ours): - W_OVER x clamp((v - limit - 3 km/h) / 2.23, 0, 1) once over limit + 3 km/h for 3 s
+     (short passes above the limit stay cheap).
   The safety projection is part of the env but costs nothing in the reward.
 
 Background agents (A.1.2, 2.1.2): per episode 1:1 log replay / reactive (--reactive-frac 0.5): in reactive envs moving
@@ -45,7 +53,8 @@ envs): a vehicle present at the start in the 3 m lateral corridor ahead of the e
 decision a candidate triggers with p 0.05 and then brakes at -10 m/s^2 along its path until stopped, then returns to
 its provider. Scene-consistent insertion (all envs): an agent absent at the start step is released when it is in the
 log, the ego is within 5 m / 0.35 rad of its logged pose, and the agent overlaps neither the ego nor a visible agent.
-Scene sampling (training): random start step in the first 7 s of the window, at the logged state (no noise).
+Scene sampling (training): random start step in the first 7 s of the window, at the logged state (no noise); in
+--rest-frac of the reactive envs the ego starts from rest there (ours: "stopped on a clear road -> go").
 Evaluation: logged start, no braking, log replay (and optionally all-reactive).
 
 Projection (the rule-based safety layer, part of the env, so PPO stays on the policy's own action):
@@ -75,7 +84,7 @@ except ImportError:
     sys.modules["isaaclab.utils"] = _u
 
 from minisim.geometry import obb_overlap, wrap_angle  # noqa: E402
-from minisim.obs import drivable_at, raycast, route_points  # noqa: E402
+from minisim.obs import drivable_at, raster_at, raycast, route_points  # noqa: E402
 from minisim.config import ObsConfig  # noqa: E402
 from minisim.env import VecEnv  # noqa: E402
 from minisim.judges import logged_agents  # noqa: E402
@@ -90,7 +99,13 @@ def use_ego_size(bank, size=EGO_SIZE):
 
 
 N_OBJ, N_ROUTE, N_RAY = 40, 20, 32
-OBS_DIM = 3 + 2 * N_ROUTE + N_RAY + 7 * N_OBJ
+N_HIST = 5                           # past decisions in the history (1 s)
+HIST_DIM = 3 * N_HIST + 2            # per decision (v [m/s], a / 8, kappa / curv_scale), time stopped [s], known flag
+KEY_DIM = 4                          # BEV key: scenario index, x, y, yaw (the image is rendered from it, not stored)
+CRITIC_DIM = 3 + 2 * N_ROUTE + N_RAY + 7 * N_OBJ + HIST_DIM
+OBS_DIM = CRITIC_DIM + KEY_DIM
+STOP_V, STOP_CAP = 0.1, 10.0         # "stopped" below this speed [m/s]; time stopped capped [s]
+BEV_PX, BEV_RES = 128, 0.5           # PlanT's BEV: 128 x 128 px at 0.5 m, ego at the centre, ahead = row 0
 DEST_FAR = 100.0                     # no destination in the window (all current data): the token says "far"
 DECISION = 2                         # sim steps per decision: 5 Hz
 # reward (DriveRL A.4; see the module doc)
@@ -103,6 +118,9 @@ Q_CROSS = 0.4                        # cross-lane: touching a solid lane marking
 CROSS_SHRINK = 0.25                   # m per side off the ego box for that test (calibration knob: the h5 markings are
                                      # 1-2 px = 0.5-1 m wide, so the raster over-reports touches; 0 = as specified)
 OVERSPEED_TOL = 2.23                 # m/s (5 mph) above the limit -> score 0
+# sustained overspeed (ours): an additive penalty once the ego has been over limit + OVER_MARGIN for OVER_HOLD s, so a
+# short pass above the limit stays cheap; up to W_OVER per decision (the quality term pays at most 1/75 = 0.013)
+OVER_MARGIN, OVER_HOLD, W_OVER = 3 / 3.6, 3.0, 0.02
 COMFORT = dict(a_min=-4.05, a_max=2.4, lat=4.89, jerk=4.13, jerk_mag=8.37, yaw_rate=0.95, yaw_acc=1.93)
 Q_COMFORT, STICKY_COMFORT = 0.5, 0.75
 TTC_HORIZON, TTC_DT, TTC_MIN, STICKY_TTC = 3.0, 0.1, 0.95, 0.5
@@ -117,8 +135,10 @@ IDM = dict(a_max=2.0, b=3.0, headway=1.5, s_min=1.0, kp=1.0, kv=2.0, look=50.0) 
 
 
 # ----------------------------------------------------------------------------- observation
-def plant_obs(bank, sc, x, y, yaw, v, s, t, dest=None, agents=None):
-    """(B, OBS_DIM) for env state tensors of shape (B,). ``agents`` = (states, valid) if not the log at t."""
+def plant_obs(bank, sc, x, y, yaw, v, s, t, hist, dest=None, agents=None):
+    """(B, OBS_DIM) for env state tensors of shape (B,). ``hist`` (B, HIST_DIM); ``agents`` = (states, valid) if not
+    the log at t. The BEV is not in the vector: its key (sc, x, y, yaw) is, and the policy renders the image."""
+    _BEV["bank"] = bank                  # the key's scenario index refers to this bank
     dev = x.device
     B = x.shape[0]
     c, si = torch.cos(yaw)[:, None], torch.sin(yaw)[:, None]
@@ -148,17 +168,72 @@ def plant_obs(bank, sc, x, y, yaw, v, s, t, dest=None, agents=None):
     objs = objs * g(ok)[..., None]                                    # unseen slots: class 0 = PlanT padding
     if k < N_OBJ:
         objs = torch.cat([objs, torch.zeros(B, N_OBJ - k, 7, device=dev)], 1)
-    return torch.cat([ego, route, rays, objs.flatten(1)], 1)
+    key = torch.stack([sc.float(), x, y, yaw], 1)
+    return torch.cat([ego, route, rays, objs.flatten(1), hist, key], 1)
 
 
 def split_obs(obs):
+    """-> ego, route (B, N_ROUTE, 2), rays, objects (B, N_OBJ, 7), history (B, HIST_DIM), BEV key (B, KEY_DIM)."""
     i = 0
     out = []
-    for n in (3, 2 * N_ROUTE, N_RAY, 7 * N_OBJ):
+    for n in (3, 2 * N_ROUTE, N_RAY, 7 * N_OBJ, HIST_DIM, KEY_DIM):
         out.append(obs[:, i:i + n])
         i += n
-    ego, route, rays, objs = out
-    return ego, route.view(-1, N_ROUTE, 2), rays, objs.view(-1, N_OBJ, 7)
+    ego, route, rays, objs, hist, key = out
+    return ego, route.view(-1, N_ROUTE, 2), rays, objs.view(-1, N_OBJ, 7), hist, key
+
+
+def bev_classes(bank, sc, x, y, yaw, chunk=256):
+    """(B, BEV_PX, BEV_PX) uint8 PlanT BEV classes (0 none, 1 road, 2 sidewalk, 3 marking, 4 white broken) around
+    the pose, from raster bits 3-5. Matches CARLA's bev_no_car_semantics PNGs (rot90 + centre crop as in PlanT's
+    dataset.py) on 93-97 % of the pixels; the rest is the rebuilt ego pose vs CARLA's body pose."""
+    dev = x.device
+    r = torch.arange(BEV_PX, device=dev, dtype=torch.float32)
+    lx = ((BEV_PX / 2 - 0.5 - r) * BEV_RES)[:, None].expand(BEV_PX, BEV_PX).reshape(1, -1)   # rows: ahead first
+    ly = ((r - BEV_PX / 2 + 0.5) * BEV_RES)[None, :].expand(BEV_PX, BEV_PX).reshape(1, -1)   # cols: +y to the right
+    out = []
+    for a in range(0, x.shape[0], chunk):                # (chunk, 16384) int64 temporaries: bounded memory
+        c, s_ = torch.cos(yaw[a:a + chunk])[:, None], torch.sin(yaw[a:a + chunk])[:, None]
+        px = x[a:a + chunk, None] + lx * c - ly * s_
+        py = y[a:a + chunk, None] + lx * s_ + ly * c
+        out.append(((raster_at(bank, sc[a:a + chunk], px, py) >> 3) & 7).to(torch.uint8))
+    return torch.cat(out).view(-1, BEV_PX, BEV_PX)
+
+
+_BEV = {"bank": None}
+
+
+def bev_from_key(key):
+    """Default BEV source: render from the bank that made the observation. A deployment node replaces BEV_SOURCE
+    with a renderer of its own map (same classes, size, resolution and orientation)."""
+    return bev_classes(_BEV["bank"], key[:, 0].round().long(), key[:, 1], key[:, 2], key[:, 3])
+
+
+BEV_SOURCE = bev_from_key
+
+
+def stop_time_table(bank):
+    """(S, T) time the logged ego has been stopped at each step [s] (0 while moving). Cached on the bank."""
+    if getattr(bank, "_stop_t", None) is None:
+        v = bank.ego_log[..., 3]
+        st = torch.zeros_like(v)
+        for t in range(1, v.shape[1]):
+            st[:, t] = torch.where((v[:, t] < STOP_V) & (v[:, t - 1] < STOP_V), st[:, t - 1] + bank.cfg.dt, 0.0)
+        bank._stop_t = st
+    return bank._stop_t
+
+
+def hist_from_log(bank, sc, t, cfg):
+    """(B, HIST_DIM) history at logged step t: the N_HIST decisions before it (speed at their start, the expert's
+    normalised action over them), newest first; before the window start: the start speed, zero action."""
+    hs = []
+    for k in range(1, N_HIST + 1):
+        tk = t - k * DECISION
+        ok = (tk >= 0).float()[:, None]
+        v = bank.ego_log[sc, tk.clamp(min=0), 3] * ok[:, 0] + bank.ego_log[sc, 0, 3] * (1 - ok[:, 0])
+        hs.append(torch.cat([v[:, None], expert_u(bank, sc, tk.clamp(min=0), cfg) * ok], 1))
+    st = stop_time_table(bank)[sc, t.clamp(max=bank.T - 1)].clamp(max=STOP_CAP)
+    return torch.cat([torch.stack(hs, 1).flatten(1), st[:, None], torch.ones_like(st)[:, None]], 1)
 
 
 # ----------------------------------------------------------------------------- policy
@@ -179,18 +254,28 @@ class SimPlanTCondition(nn.Module):
         self.enc = HFLM(cfg.model.network, cfg)
         self.enc.wp_generator = self.enc.path_generator = self.enc.heads = None   # planning / forecast heads unused
         E = self.enc.n_embd
-        self.map_emb = nn.Linear(N_RAY, E)                     # the BEV slot
+        import timm                                            # PlanT's BEV encoder (weights from the checkpoint)
+        self.enc.bev_encoder = timm.create_model("resnet18", pretrained=False, num_classes=E)
+        from plant_variables import PlanTVariables
+        self.register_buffer("bev_colors", torch.tensor(PlanTVariables.bev_colors, dtype=torch.float32))
         self.ego_speed_emb = nn.Linear(1, E)
         self.dest_emb = nn.Linear(1, E)
-        for m in (self.ego_speed_emb, self.dest_emb):          # zero: a loaded checkpoint starts unchanged
+        self.hist_emb = nn.Linear(HIST_DIM, E)                 # added to the speed token
+        self.register_buffer("hist_scale", torch.tensor([15.0, 1.0, 1.0] * N_HIST + [STOP_CAP, 1.0]))
+        for m in (self.ego_speed_emb, self.dest_emb, self.hist_emb):   # zero: a loaded checkpoint starts unchanged
             nn.init.zeros_(m.weight)
             nn.init.zeros_(m.bias)
         n_plan = self.enc.wp_token.shape[0]
         self.proj = nn.Linear(n_plan * E, cond_dim)
 
+    def train(self, mode=True):
+        super().train(mode)
+        self.enc.bev_encoder.eval()        # BatchNorm on its pretrained statistics: rollout and update see one net
+        return self
+
     def forward(self, obs):
         enc = self.enc
-        ego, route, rays, objs = split_obs(obs)
+        ego, route, rays, objs, hist, key = split_obs(obs)
         B, E = obs.shape[0], enc.n_embd
         cls = objs[..., 0].long()
         emb = None
@@ -201,9 +286,12 @@ class SimPlanTCondition(nn.Module):
                 if emb is None:                                    # dtype of the layer output (bf16 under autocast)
                     emb = torch.zeros(B, N_OBJ, E, device=obs.device, dtype=e.dtype)
                 emb[m] = e
-        speed = enc.speed_emb(ego[:, 1:2] / self.v_scale) + self.ego_speed_emb(ego[:, 0:1] / self.v_scale)
+        speed = enc.speed_emb(ego[:, 1:2] / self.v_scale) + self.ego_speed_emb(ego[:, 0:1] / self.v_scale) \
+            + self.hist_emb(hist / self.hist_scale)
         rt = enc.route_emb(route.flatten(1)) + self.dest_emb(ego[:, 2:3] / DEST_FAR)
-        bev = self.map_emb(rays / 30.0)
+        with torch.no_grad():
+            img = self.bev_colors[BEV_SOURCE(key).long()].permute(0, 3, 1, 2)   # (B, 3, 128, 128) as PlanT feeds it
+        bev = enc.bev_encoder(img.to(speed.dtype) if speed.dtype != torch.float32 else img)
         wp = enc.wp_token.expand(B, *enc.wp_token.shape)
         x = torch.cat([wp, bev[:, None], speed[:, None], rt[:, None], emb], 1)
         if enc.config_net.get("use_dropout", False):
@@ -229,11 +317,11 @@ def make_actor(device="cpu", init_ckpt="", std_init=0.1, sample_steps=10):
             actor.model.load_state_dict(sd["actor"])
         else:                                                   # PlanT-Flow Lightning
             sd = {k[len("model.condition."):]: w for k, w in sd["state_dict"].items()
-                  if k.startswith("model.condition.") and not k.startswith("model.condition.enc.bev_encoder")
+                  if k.startswith("model.condition.")
                   and ".enc.heads." not in k and not k.startswith("model.condition.stop")}
             miss, unexp = actor.model["condition"].load_state_dict(sd, strict=False)
-            new = {"map_emb.weight", "map_emb.bias", "ego_speed_emb.weight", "ego_speed_emb.bias",
-                   "dest_emb.weight", "dest_emb.bias"}
+            new = {"ego_speed_emb.weight", "ego_speed_emb.bias", "dest_emb.weight", "dest_emb.bias",
+                   "hist_emb.weight", "hist_emb.bias", "bev_colors", "hist_scale"}
             assert set(miss) <= new and not unexp, (miss, unexp)
         actor.update()                                          # model_last <- model
         actor.model_ema.load_state_dict(actor.model.state_dict())
@@ -245,7 +333,8 @@ def obs_scale():
     position 50 m, yaw 180 deg, speed 50 km/h, size 5 m)."""
     obj = torch.tensor([3.0, 50.0, 50.0, 180.0, 50.0, 5.0, 5.0])
     return torch.cat([torch.tensor([15.0, 15.0, DEST_FAR]), torch.full((2 * N_ROUTE,), 20.0),
-                      torch.full((N_RAY,), 30.0), obj.repeat(N_OBJ)])
+                      torch.full((N_RAY,), 30.0), obj.repeat(N_OBJ),
+                      torch.tensor([15.0, 1.0, 1.0] * N_HIST + [STOP_CAP, 1.0])])
 
 
 class Critic(nn.Module):
@@ -257,10 +346,10 @@ class Critic(nn.Module):
         super().__init__()
         from policyflow_torch.modules import Network
         self.register_buffer("scale", obs_scale())
-        self.net = Network(OBS_DIM, 1, ["elu", "elu", "elu", "linear"], [512, 256, 128], input_normalization=False)
+        self.net = Network(CRITIC_DIM, 1, ["elu", "elu", "elu", "linear"], [512, 256, 128], input_normalization=False)
 
-    def forward(self, obs, hidden_state=None):
-        return self.net(obs / self.scale)
+    def forward(self, obs, hidden_state=None):            # the BEV key (scenario index, pose) is not a feature
+        return self.net(obs[:, :CRITIC_DIM] / self.scale)
 
 
 def make_critic(device="cpu"):
@@ -382,8 +471,8 @@ class PlantEnv(VecEnv):
     for the window end (bootstrapped), info["episodes"]."""
 
     def __init__(self, bank, cfg, num_envs, seed=0, project=True, randomize=False, reactive_frac=0.0, max_start=70,
-                 front_brake=None):
-        self.project = project
+                 front_brake=None, rest_frac=0.0):
+        self.project, self.rest_frac = project, rest_frac
         self.randomize, self.reactive_frac, self.max_start = randomize, reactive_frac, max_start
         self.front_brake = randomize if front_brake is None else front_brake    # training diversity, not in eval
         super().__init__(bank, cfg, num_envs=num_envs, auto_reset=False, scenario_ids=None, seed=seed)
@@ -398,6 +487,8 @@ class PlantEnv(VecEnv):
         self.reactive = nb()
         self.comf_bad, self.ttc_bad = nb(), nb()               # sticky flags
         self.prev = {k: torch.full((n,), float("nan"), device=dev) for k in ("a", "lat", "yaw_rate")}
+        self.hist = torch.zeros(n, HIST_DIM, device=dev)     # layout of hist_from_log
+        self.over_t = f()                                     # time over limit + OVER_MARGIN [s]
         self.released, self.brk_cand, self.brk_on = nb(A), nb(A), nb(A)
         self.idm_s, self.idm_v = torch.zeros(n, A, device=dev), torch.zeros(n, A, device=dev)
         self.tab = _idm_tables(bank) if (reactive_frac > 0 or self.front_brake) else None
@@ -437,6 +528,16 @@ class PlantEnv(VecEnv):
         for v in self.prev.values():
             v[env_idx] = float("nan")
         self.reactive[env_idx] = rand(k) < self.reactive_frac
+        self.hist[env_idx] = hist_from_log(b, sc, t0, self.cfg)
+        self.over_t[env_idx] = 0.0
+        if self.randomize and self.rest_frac > 0:            # ours: start from rest at the logged pose (reactive envs
+            rest = self.reactive[env_idx] & (rand(k) < self.rest_frac)   # only: a replayed follower would ram us)
+            ri = env_idx[rest]
+            self.v[ri] = 0.0
+            h = torch.zeros(len(ri), HIST_DIM, device=dev)
+            h[:, -2] = rand(len(ri)) * 5.0                    # stopped for 0-5 s already
+            h[:, -1] = 1.0
+            self.hist[ri] = h
         A = b.agents.shape[1]
         ar = torch.arange(A, device=dev)[None]
         present = b.agents_valid[sc[:, None], ar, t0[:, None]]              # (k, A)
@@ -573,7 +674,9 @@ class PlantEnv(VecEnv):
         return self._obs_dict(), {"time_outs": z}
 
     def _obs_dict(self):
-        o = plant_obs(self.bank, self.sc, self.x, self.y, self.yaw, self.v, self.s, self.t, agents=self.agent_state())
+        hist = self.hist if hasattr(self, "hist") else hist_from_log(self.bank, self.sc, self.t, self.cfg)  # VecEnv init
+        o = plant_obs(self.bank, self.sc, self.x, self.y, self.yaw, self.v, self.s, self.t, hist,
+                      agents=self.agent_state())
         return {"actor_observations": o, "critic_observations": o}
 
     def step(self, u):
@@ -611,7 +714,19 @@ class PlantEnv(VecEnv):
                           -((self.goal_s - self.s).clamp(min=0.0) / self.goal_d0))
         shaping = W_GOALDIST * (phi - self.phi)
         self.phi = phi
-        r = torch.where(terminated, h, W_GOAL * pay.float() + soft + shaping)   # hard step: h only
+        # history: the decision just executed (start speed, measured accel, commanded curvature while moving)
+        acfg = self.cfg.action
+        a_n = ((self.v - v0) / (DECISION * self.cfg.dt) / acfg.accel_scale).clamp(-1.0, 1.0)
+        k_n = u_exec[:, 1] * ((v0 + self.v) > 2 * STOP_V).float()
+        st = torch.where((self.v < STOP_V) & (v0 < STOP_V), self.hist[:, -2] + DECISION * self.cfg.dt,
+                         torch.zeros_like(v0)).clamp(max=STOP_CAP)
+        self.hist = torch.cat([v0[:, None], a_n[:, None], k_n[:, None], self.hist[:, :3 * (N_HIST - 1)],
+                               st[:, None], torch.ones_like(st)[:, None]], 1)
+        # sustained overspeed (ours)
+        over = self.v - self.bank.speed_limit[self.sc] - OVER_MARGIN
+        self.over_t = torch.where(over > 0, self.over_t + DECISION * self.cfg.dt, torch.zeros_like(over))
+        pen = W_OVER * (over / OVERSPEED_TOL).clamp(0.0, 1.0) * (self.over_t >= OVER_HOLD).float()
+        r = torch.where(terminated, h, W_GOAL * pay.float() + soft + shaping - pen)   # hard step: h only
         self.ret += r
         done |= terminated
         timeout = done & ~terminated
@@ -720,7 +835,18 @@ def expert_u(bank, sc, t, cfg):
 def logged_obs(bank, sc, t):
     """Observation at the logged ego state (BC inputs)."""
     L = bank.ego_log[sc, t]
-    return plant_obs(bank, sc, L[:, 0], L[:, 1], L[:, 2], L[:, 3], bank.ego_s[sc, t], t)
+    return plant_obs(bank, sc, L[:, 0], L[:, 1], L[:, 2], L[:, 3], bank.ego_s[sc, t], t,
+                     hist_from_log(bank, sc, t, bank.cfg))
+
+
+def unexplained_stop(obs, u, a_go=0.3, ahead=20.0, half=3.0, accel_scale=8.0):
+    """BC samples where the expert stands still and stays (a < a_go m/s^2) with nothing in front within ``ahead`` m
+    and +-``half`` m: red lights / stop signs, which the policy cannot see. Learnt as they are, they teach "stopped
+    with a clear road -> stay" (the CARLA bus-stop timeouts)."""
+    ego, _, _, objs, _, _ = split_obs(obs)
+    ox, oy = objs[..., 1], objs[..., 2]
+    blocked = ((objs[..., 0] > 0) & (ox > 0) & (ox < ahead) & (oy.abs() < half)).any(1)
+    return (ego[:, 0] < STOP_V) & (u[:, 0] * accel_scale < a_go) & ~blocked
 
 
 # ----------------------------------------------------------------------------- closed-loop evaluation

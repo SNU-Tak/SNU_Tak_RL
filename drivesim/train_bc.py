@@ -32,6 +32,10 @@ ap.add_argument("--limit", type=int, default=0, help="first N scenarios only (sm
 ap.add_argument("--eval-every", type=int, default=5000)
 ap.add_argument("--eval-num", type=int, default=512)
 ap.add_argument("--amp", action="store_true", help="bf16 autocast")
+ap.add_argument("--keep-stops", action="store_true", help="keep the 'stopped on a clear road' samples "
+                "(plantsim.unexplained_stop: red lights / stop signs the policy cannot see)")
+ap.add_argument("--hist-drop", type=float, default=0.25, help="fraction of samples with the history blanked (known "
+                "flag 0): against copying its own past action")
 ap.add_argument("--sources", default="plant", choices=("plant", "plant_snu", "all"), help="plant: PlanT 2.0 HF data only; plant_snu: + our SNU map windows")
 A = ap.parse_args()
 os.makedirs(A.out, exist_ok=True)
@@ -47,6 +51,12 @@ tr, va = P.route_split(bank.tokens)
 if not va:
     va = tr[-max(1, len(tr) // 20):]
 print(f"train {len(tr)} / val {len(va)} windows")
+with torch.no_grad():                              # how much the stop filter drops
+    _sc = torch.tensor(tr, device=A.device)[torch.randint(len(tr), (4096,), device=A.device)]
+    _t = torch.randint((bank.T - 1) // P.DECISION, (4096,), device=A.device) * P.DECISION
+    _o, _u = P.logged_obs(bank, _sc, _t), P.expert_u(bank, _sc, _t, cfg)
+    print(f"stopped samples {float((_o[:, 0] < P.STOP_V).float().mean()):.1%}, of them on a clear road (dropped "
+          f"unless --keep-stops) {float(P.unexplained_stop(_o, _u, accel_scale=cfg.action.accel_scale).float().mean()):.1%} of all")
 tr_t = torch.tensor(tr, device=A.device)
 va_eval = P.moving_ids(bank, va)[:A.eval_num]      # windows where the expert actually drives
 
@@ -67,12 +77,17 @@ for step in range(1, A.steps + 1):
     with torch.no_grad():
         obs = P.logged_obs(bank, sc, t)
         x1 = P.expert_u(bank, sc, t, cfg)
+        w = torch.ones(A.batch, device=A.device) if A.keep_stops else \
+            (~P.unexplained_stop(obs, x1, accel_scale=cfg.action.accel_scale)).float()
+        drop = torch.rand(A.batch, device=A.device) < A.hist_drop
+        h0 = P.CRITIC_DIM - P.HIST_DIM
+        obs[drop, h0:P.CRITIC_DIM] = 0.0
     x0 = torch.randn_like(x1)
     tt = torch.rand(A.batch, device=A.device)
     xt = (1 - tt[:, None]) * x0 + tt[:, None] * x1
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=A.amp and A.device.startswith("cuda")):
         v = m["flow"](xt, tt, m["condition"](obs))
-    loss = F.mse_loss(v.float(), x1 - x0)
+    loss = (((v.float() - (x1 - x0)) ** 2).mean(1) * w).sum() / w.sum().clamp(min=1.0)
     opt.zero_grad(set_to_none=True)
     loss.backward()
     torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)

@@ -108,16 +108,18 @@ class ScenarioBank:
         for p in procs:
             key = p.meta.get("road_key", p.token)
             if key not in roads:
-                roads[key] = (len(roads), p.drivable, p.drivable_tol, p.solid)
+                roads[key] = (len(roads), p.drivable, p.drivable_tol, p.solid, p.bev)
             idx.append(roads[key][0])
-        # packed back to back, one uint8 per pixel (bit 0 drivable, bit 1 with tolerance, bit 2 solid lane marking):
-        # CARLA crops vary 180..670 px a side, and padding all to the largest cost 16.6 GB for 18k scenarios instead of ~2
+        # packed back to back, one uint8 per pixel (bit 0 drivable, bit 1 with tolerance, bit 2 solid lane marking,
+        # bits 3-5 PlanT's BEV class): CARLA crops vary 180..670 px a side, and padding all to the largest cost
+        # 16.6 GB for 18k scenarios instead of ~2
         order = sorted(roads.values(), key=lambda r: r[0])
-        self.raster_hw = torch.tensor([d_.shape for _, d_, _, _ in order], dtype=torch.long)
+        self.raster_hw = torch.tensor([r[1].shape for r in order], dtype=torch.long)
         sizes = self.raster_hw.prod(1)
         self.raster_off = torch.cat([torch.zeros(1, dtype=torch.long), sizes.cumsum(0)[:-1]])
         self.raster = torch.cat([torch.from_numpy(d_.astype(np.uint8) | (t_.astype(np.uint8) << 1)
-                                                  | (l_.astype(np.uint8) << 2)).flatten() for _, d_, t_, l_ in order])
+                                                  | (l_.astype(np.uint8) << 2) | (c_ << 3)).flatten()
+                                 for _, d_, t_, l_, c_ in order])
         self.raster_idx = torch.tensor(idx, dtype=torch.long)
         self.raster_origin = z(self.S, 2)
         self.raster_res = z(self.S)

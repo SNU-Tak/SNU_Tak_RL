@@ -52,6 +52,7 @@ ap.add_argument("--actor-freeze", type=int, default=30, help="PPO updates with a
 ap.add_argument("--warmup", type=int, default=10, help="PPO updates of linear actor LR ramp after the freeze")
 ap.add_argument("--train-encoder", action="store_true", help="also fine-tune the PlanT encoder in RL")
 ap.add_argument("--reactive-frac", type=float, default=0.5, help="training envs with IDM agents (DriveRL 1:1)")
+ap.add_argument("--rest-frac", type=float, default=0.2, help="reactive training envs started from rest at the logged pose")
 ap.add_argument("--no-randomize", action="store_true", help="logged start step, no front-vehicle braking")
 ap.add_argument("--std", type=float, default=0.2, help="initial exploration std in normalised action units")
 ap.add_argument("--kl0", type=float, default=0.1)
@@ -79,7 +80,7 @@ va = P.moving_ids(bank, va)                         # evaluation: windows where 
 va_snu = [i for i in va if P.is_snu(bank.tokens[i])]  # SNU windows: own eval, so "eval" stays comparable
 va = [i for i in va if not P.is_snu(bank.tokens[i])]
 env = P.PlantEnv(bank, cfg, num_envs=A.envs, project=not A.no_project, randomize=not A.no_randomize,
-                 reactive_frac=A.reactive_frac)
+                 reactive_frac=A.reactive_frac, rest_frac=A.rest_frac)
 env.pool = torch.tensor(tr, device=env.device)
 print(f"{bank}  train {len(tr)}  val {len(va)}  val SNU {len(va_snu)}  envs {A.envs}")
 

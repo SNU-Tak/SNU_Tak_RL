@@ -32,13 +32,9 @@ def obs_dim(cfg):
 
 
 # ----------------------------------------------------------------------------- raster lookup
-def drivable_at(bank, sc, px, py, tol=False, bit=None):
-    """Is the world point (px, py) inside the drivable area of scenario ``sc``?
-
-    ``sc`` broadcasts against the leading dimension of ``px``. With ``tol`` the one-pixel dilated
-    mask is used, which is what the off-road judge tests. ``bit`` reads another raster bit instead
-    (2: solid lane marking); outside the raster it is False.
-    """
+def raster_at(bank, sc, px, py):
+    """The packed raster byte at the world point (px, py) of scenario ``sc`` (0 outside the raster).
+    ``sc`` broadcasts against the leading dimension of ``px``."""
     extra = (1,) * (px.dim() - 1)
     ox = bank.raster_origin[sc, 0].reshape(-1, *extra)
     oy = bank.raster_origin[sc, 1].reshape(-1, *extra)
@@ -51,7 +47,17 @@ def drivable_at(bank, sc, px, py, tol=False, bit=None):
     iy = ((py - oy) / res).floor().long()
     ok = (ix >= 0) & (ix < W) & (iy >= 0) & (iy < H)
     pix = bank.raster[off + iy.clamp(min=0).minimum(H - 1) * W + ix.clamp(min=0).minimum(W - 1)]
-    return ok & ((pix >> (bit if bit is not None else 1 if tol else 0)) & 1).bool()
+    return pix * ok
+
+
+def drivable_at(bank, sc, px, py, tol=False, bit=None):
+    """Is the world point (px, py) inside the drivable area of scenario ``sc``?
+
+    With ``tol`` the one-pixel dilated mask is used, which is what the off-road judge tests. ``bit`` reads another
+    raster bit instead (2: solid lane marking); outside the raster it is False.
+    """
+    pix = raster_at(bank, sc, px, py)
+    return ((pix >> (bit if bit is not None else 1 if tol else 0)) & 1).bool()
 
 
 def raycast(bank, sc, x, y, yaw, num_rays, ray_samples):
