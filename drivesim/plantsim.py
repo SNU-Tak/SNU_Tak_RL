@@ -65,6 +65,7 @@ import math
 import os
 import sys
 
+import numpy as np
 import torch
 import torch.nn as nn
 
@@ -110,6 +111,7 @@ OBS_DIM = CRITIC_DIM + KEY_DIM
 PRIV_AG, PRIV_T = 10, (1.0, 2.0, 3.0)
 PRIV_DIM = 7 + 2 * len(PRIV_T) + PRIV_AG * (3 * len(PRIV_T) + 1)
 CRITIC_OBS_DIM = OBS_DIM + PRIV_DIM
+V_MAX_FACTOR = 1.2                   # deploy: actuation v_max = speed limit x 1.2 (launch, planner:=rl)
 STOP_V, STOP_CAP = 0.1, 10.0         # "stopped" below this speed [m/s]; time stopped capped [s]
 BEV_PX, BEV_RES = 128, 0.5           # PlanT's BEV: 128 x 128 px at 0.5 m, ego at the centre, ahead = row 0
 DEST_FAR = 100.0                     # no destination in the window (all current data): the token says "far"
@@ -216,6 +218,78 @@ def bev_from_key(key):
 
 
 BEV_SOURCE = bev_from_key
+
+
+def h5_bank(town, h5_dir=None):
+    """Deployment map: a one-scenario stand-in for a ScenarioBank holding the whole town from the BEV h5, in CARLA
+    world coordinates (left-handed; ROS map = (x, -y), yaw -> -yaw, no offset on snu_eng_upper). The pixels are the
+    ones the training windows were cut from (extract_carla.py: drivable = road | shoulder | parking; bits 3-5 the BEV
+    classes as scenario.bev_classes paints them), so raycast(m, sc0, ...) and bev_classes(m, sc0, ...) with
+    sc0 = zeros(B, long) give exactly the training rays / BEV. A deploy node:
+
+        m = plantsim.h5_bank("snu_eng_upper")
+        plantsim.BEV_SOURCE = lambda key: plantsim.bev_classes(m, key[:, 0].long() * 0, key[:, 1], key[:, 2], key[:, 3])
+        rays = raycast(m, sc0, x, y, yaw, N_RAY, RAY_SAMPLES)          # key = [0, x, y, yaw], CARLA frame
+    """
+    import types
+    import h5py
+    from minisim.scenario import H5_DIR
+    with h5py.File(os.path.join(h5_dir or H5_DIR, f"{town}.h5"), "r") as f:
+        ppm, (ox, oy) = float(f.attrs["pixels_per_meter"]), f.attrs["world_offset_in_meters"]
+        g = lambda k: f[k][:] > 0  # noqa: E731
+        drv = g("road") | g("shoulder") | g("parking")
+        c = np.zeros(drv.shape, np.uint8)
+        for k, name in enumerate(("road", "sidewalk", "lane_marking_all", "lane_marking_white_broken"), 1):
+            c[g(name)] = k
+    t = lambda *v, dt=torch.float32: torch.tensor(v, dtype=dt)  # noqa: E731
+    return types.SimpleNamespace(
+        raster=torch.from_numpy((drv.astype(np.uint8) | (c << 3)).ravel()), raster_hw=t(drv.shape, dt=torch.long),
+        raster_off=t(0, dt=torch.long), raster_idx=t(0, dt=torch.long), raster_origin=t((float(ox), float(oy))),
+        raster_res=t(1.0 / ppm), route=torch.zeros(1, 1, 2))
+
+
+def hist_update(hist, v0, v1, kappa_u, dt=DECISION * 0.1, accel_scale=8.0):
+    """History after one decision (layout of hist_from_log): start speed v0, measured accel (v1 - v0) / dt, the
+    commanded normalised curvature while moving; time stopped; known flag 1. Shared by PlantEnv and deploy nodes
+    (deploy start at rest = zeros with the known flag 1, as RL's rest starts)."""
+    a_n = ((v1 - v0) / dt / accel_scale).clamp(-1.0, 1.0)
+    k_n = kappa_u * ((v0 + v1) > 2 * STOP_V).float()
+    st = torch.where((v1 < STOP_V) & (v0 < STOP_V), hist[:, -2] + dt, torch.zeros_like(v0)).clamp(max=STOP_CAP)
+    return torch.cat([v0[:, None], a_n[:, None], k_n[:, None], hist[:, :3 * (N_HIST - 1)],
+                      st[:, None], torch.ones_like(st)[:, None]], 1)
+
+
+BUS = (11.4, 3.2)   # deploy traffic: vehicle.snu.bus_55xx / gwanak02 / shuttle (carla_scene_params.yaml)
+
+
+def snu_buses(bank, frac=2 / 3, margin=0.3, seed=0):
+    """The deploy scene (carla_scene_params.yaml) is 2/3 buses, a quarter of the vehicles stopped in the lane; the SNU
+    logs have none. Turns ``frac`` of the vehicles that stand still for the whole SNU window into BUS-sized boxes
+    where the grown box (+ margin) never touches the logged ego (bank.ego_size) or another agent, so the logs stay
+    collision-free. Returns how many."""
+    from minisim.geometry import obb_overlap
+    g = torch.Generator().manual_seed(seed)
+    BL, BW = BUS[0] + margin, BUS[1] + margin
+    n = 0
+    for i, tok in enumerate(bank.tokens):
+        if not is_snu(tok):
+            continue
+        ag, va = bank.agents[i], bank.agents_valid[i]                       # (A, T, 5), (A, T)
+        spd = torch.hypot(ag[..., 3], ag[..., 4]).masked_fill(~va, 0.0).amax(1)
+        draw = torch.rand(ag.shape[0], generator=g).to(ag.device) < frac
+        e, (el, ew) = bank.ego_log[i], bank.ego_size[i]
+        for j in ((bank.agents_type[i] == 0) & va.all(1) & (spd < 0.3) & draw).nonzero()[:, 0].tolist():
+            x, y, h = ag[j, :, 0], ag[j, :, 1], ag[j, :, 2]
+            if obb_overlap(x, y, h, BL, BW, e[:, 0], e[:, 1], e[:, 2], el, ew).any():
+                continue
+            hit = obb_overlap(x[None], y[None], h[None], BL, BW, ag[..., 0], ag[..., 1], ag[..., 2],
+                              bank.agents_size[i, :, 0, None], bank.agents_size[i, :, 1, None]) & va
+            hit[j] = False
+            if hit.any():
+                continue
+            bank.agents_size[i, j] = torch.tensor(BUS, device=ag.device)
+            n += 1
+    return n
 
 
 def stop_time_table(bank):
@@ -754,6 +828,10 @@ class PlantEnv(VecEnv):
         u = torch.as_tensor(u, dtype=torch.float32, device=dev).clamp(-1.0, 1.0)
         u_exec = project_action(self, u) if self.project else u          # safety layer: not in the reward
         self.interv += ((u_exec - u).abs().sum(1) > 1e-3).float()
+        # deploy actuation (snu_taxi_actuation): speed reference ceiling v_max = limit x V_MAX_FACTOR, no positive
+        # accel at or above it
+        top = self.v >= V_MAX_FACTOR * self.bank.speed_limit[self.sc]
+        u_exec = torch.stack([torch.where(top, u_exec[:, 0].clamp(max=0.0), u_exec[:, 0]), u_exec[:, 1]], 1)
         if self.front_brake:
             self._trigger_brakes()
 
@@ -785,13 +863,7 @@ class PlantEnv(VecEnv):
         shaping = W_GOALDIST * (phi - self.phi)
         self.phi = phi
         # history: the decision just executed (start speed, measured accel, commanded curvature while moving)
-        acfg = self.cfg.action
-        a_n = ((self.v - v0) / (DECISION * self.cfg.dt) / acfg.accel_scale).clamp(-1.0, 1.0)
-        k_n = u_exec[:, 1] * ((v0 + self.v) > 2 * STOP_V).float()
-        st = torch.where((self.v < STOP_V) & (v0 < STOP_V), self.hist[:, -2] + DECISION * self.cfg.dt,
-                         torch.zeros_like(v0)).clamp(max=STOP_CAP)
-        self.hist = torch.cat([v0[:, None], a_n[:, None], k_n[:, None], self.hist[:, :3 * (N_HIST - 1)],
-                               st[:, None], torch.ones_like(st)[:, None]], 1)
+        self.hist = hist_update(self.hist, v0, self.v, u_exec[:, 1], DECISION * self.cfg.dt, self.cfg.action.accel_scale)
         # sustained overspeed (ours)
         over = self.v - self.bank.speed_limit[self.sc] - OVER_MARGIN
         self.over_t = torch.where(over > 0, self.over_t + DECISION * self.cfg.dt, torch.zeros_like(over))

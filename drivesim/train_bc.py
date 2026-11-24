@@ -36,6 +36,7 @@ ap.add_argument("--keep-stops", action="store_true", help="keep the 'stopped on 
                 "(plantsim.unexplained_stop: red lights / stop signs the policy cannot see)")
 ap.add_argument("--hist-drop", type=float, default=0.25, help="fraction of samples with the history blanked (known "
                 "flag 0): against copying its own past action")
+ap.add_argument("--snu-buses", type=float, default=2 / 3, help="share of the still vehicles in SNU windows made bus-sized (deploy scene, plantsim.snu_buses); 0: off")
 ap.add_argument("--sources", default="plant", choices=("plant", "plant_snu", "all"), help="plant: PlanT 2.0 HF data only; plant_snu: + our SNU map windows")
 A = ap.parse_args()
 os.makedirs(A.out, exist_ok=True)
@@ -46,6 +47,8 @@ tokens = P.select_tokens(A.data, A.sources, A.limit)
 t0 = time.time()
 bank = load_subset(A.data, tokens, cfg, device=A.device)
 P.use_ego_size(bank)                               # SNU robotaxi body (4WS, see plantsim.EGO_SIZE)
+if A.snu_buses > 0:
+    print(f"SNU still vehicles made buses: {P.snu_buses(bank, A.snu_buses)}")
 print(f"bank {bank} in {time.time() - t0:.0f} s")
 tr, va = P.route_split(bank.tokens)
 if not va:

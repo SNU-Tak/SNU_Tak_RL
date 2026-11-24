@@ -213,4 +213,36 @@ for _ in range(R):
     obs = nobs
 stats = agent.update()
 print("ppo ok", {k: round(float(v), 4) for k, v in stats.items() if isinstance(v, (int, float)) or torch.is_tensor(v)})
+
+# --- deploy alignment on SNU windows: h5_bank (what a deploy node reads) gives the training rays / BEV; buses stay
+# off the logged ego; no positive accel at the actuation ceiling
+snu = [t_ for t_ in sorted(scenario_files(data)) if P.is_snu(t_)][::500][:8]
+if snu:
+    sb = load_subset(data, snu, cfg, verbose=False)
+    P.use_ego_size(sb)
+    m = P.h5_bank("snu_eng_upper")
+    s8 = torch.arange(sb.S)
+    x, y, yaw = sb.ego_log[s8, 0, :3].unbind(-1)
+    org = torch.tensor([p.meta["origin"][:2] for p in sb.procs], dtype=torch.float32)
+    z8 = torch.zeros(sb.S, dtype=torch.long)
+    ray_tr = P.raycast(sb, s8, x, y, yaw, P.N_RAY, P.RAY_SAMPLES)
+    ray_h5 = P.raycast(m, z8, x + org[:, 0], y + org[:, 1], yaw, P.N_RAY, P.RAY_SAMPLES)
+    bev_ok = (P.bev_classes(sb, s8, x, y, yaw) == P.bev_classes(m, z8, x + org[:, 0], y + org[:, 1], yaw)).float().mean()
+    ray_ok = ((ray_tr - ray_h5).abs() < 1e-4).float().mean()
+    assert ray_ok > 0.99 and bev_ok > 0.99, (ray_ok, bev_ok)
+    nb = P.snu_buses(sb, frac=1.0)
+    big = sb.agents_size[..., 0] > 11
+    from minisim.geometry import obb_overlap
+    e = sb.ego_log
+    hit = obb_overlap(e[:, None, :, 0], e[:, None, :, 1], e[:, None, :, 2], sb.ego_size[:, 0, None, None],
+                      sb.ego_size[:, 1, None, None], sb.agents[..., 0], sb.agents[..., 1], sb.agents[..., 2],
+                      sb.agents_size[..., 0, None], sb.agents_size[..., 1, None]) & sb.agents_valid & big[..., None]
+    assert not hit.any()
+    env = P.PlantEnv(sb, cfg, num_envs=sb.S)
+    env.reset()
+    env.v[:] = P.V_MAX_FACTOR * sb.speed_limit[env.sc] + 0.05
+    v_before = env.v.clone()
+    env.step(torch.tensor([[1.0, 0.0]]).repeat(sb.S, 1))
+    assert (env.v <= v_before + 1e-4).all(), (env.v - v_before)
+    print(f"deploy alignment ok: rays {ray_ok:.4f} bev {bev_ok:.4f} equal to h5_bank; {nb} buses in {sb.S} SNU windows")
 print("plantsim self-check OK")

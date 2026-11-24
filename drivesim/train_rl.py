@@ -62,6 +62,8 @@ ap.add_argument("--kl-skip", type=float, default=0.0, help="skip minibatches who
 ap.add_argument("--dual-clip", type=float, default=3.0, help="dual-clip PPO bound for A < 0 (0: off)")
 ap.add_argument("--no-project", action="store_true")
 ap.add_argument("--limit", type=int, default=0)
+ap.add_argument("--snu-buses", type=float, default=2 / 3, help="share of the still vehicles in SNU windows made bus-sized (deploy scene, plantsim.snu_buses); 0: off")
+ap.add_argument("--snu-limit-kmh", type=float, default=30.0, help="RL pool: SNU windows with this speed limit only (deploy runs rl_speed_limit_kmh 30); 0: all")
 ap.add_argument("--sources", default="plant", choices=("plant", "plant_snu", "all"), help="plant: PlanT 2.0 HF data only; plant_snu: + our SNU map windows")
 ap.add_argument("--eval-every", type=int, default=50)
 ap.add_argument("--eval-num", type=int, default=0, help="first N moving validation windows (0: all)")
@@ -73,8 +75,13 @@ cfg = SimConfig()
 tokens = P.select_tokens(A.data, A.sources, A.limit)
 bank = load_subset(A.data, tokens, cfg, device=A.device)
 P.use_ego_size(bank)                               # SNU robotaxi body (4WS, see plantsim.EGO_SIZE)
+if A.snu_buses > 0:
+    print(f"SNU still vehicles made buses: {P.snu_buses(bank, A.snu_buses)}")
 tr, va = P.route_split(bank.tokens)
 va = va or tr[-max(1, len(tr) // 20):]
+if A.snu_limit_kmh > 0:                            # deploy speed limit for the SNU windows
+    lim_ok = lambda i: not P.is_snu(bank.tokens[i]) or abs(float(bank.speed_limit[i]) * 3.6 - A.snu_limit_kmh) < 0.5  # noqa: E731
+    tr, va = [i for i in tr if lim_ok(i)], [i for i in va if lim_ok(i)]
 tr = P.moving_ids(bank, tr, keep_still=0.25)       # most stuck / queue windows out of the pool
 va = P.moving_ids(bank, va)                         # evaluation: windows where the expert actually drives
 va_snu = [i for i in va if P.is_snu(bank.tokens[i])]  # SNU windows: own eval, so "eval" stays comparable
