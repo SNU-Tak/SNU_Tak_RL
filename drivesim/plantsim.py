@@ -1,7 +1,9 @@
 """PlanT-Flow control policy in minisim: observation, policy, reward, action projection, 5 Hz env.
 
 Policy: PlanT 2.0 object-token encoder (weights from a PlanT-Flow checkpoint) + PolicyFlow flow head over one
-control action u = (a / 8 m/s^2, kappa / 0.25 1/m), decided at 5 Hz and held for 2 sim steps (0.1 s each).
+control action u = (a / 8 m/s^2, kappa / 0.46 1/m), decided at 5 Hz and held for 2 sim steps (0.1 s each). With
+chain=True (RL default) each sim step goes through CHAIN, the measured deploy control chain (lag, accel range, launch
+delay), before minisim's kinematic model.
 
 Observation (flat, so PolicyFlow's replay buffer can hold it), all in the ego frame of PlanT (x forward):
     ego      3      speed [m/s], speed limit [m/s], distance to the destination [m] (capped, see DEST_FAR)
