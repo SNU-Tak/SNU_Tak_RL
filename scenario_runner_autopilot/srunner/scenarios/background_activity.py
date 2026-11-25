@@ -193,6 +193,10 @@ class BackgroundBehavior(AtomicBehavior):
         self._speed_lo, self._speed_hi, _ = draw("BG_SPEED", 1.0)
         self._speed_factor = {}
         self._spawn_scale = draw("BG_SPAWN_DIST", 15.0)[2] / 15.0
+        #   BG_STUCK_S     a background vehicle standing still this long [s] is removed (TM jams long buses at tight
+        #                  junctions and the expert waited behind them for minutes); unset / 0 = off
+        self._stuck_s = float(os.environ.get("BG_STUCK_S", "0"))
+        self._still_since = {}
 
         # Global variables
         self._ego_actor = ego_actor
@@ -317,6 +321,9 @@ class BackgroundBehavior(AtomicBehavior):
         # Check if the TM destroyed an actor
         if self._route_index > 0: # TODO: This check is due to intialization problem
             self._check_background_actors()
+
+        if self._stuck_s > 0:
+            self._remove_stuck_actors()
 
         # Update ego's route position. For robustness, the route point is used for most calculus
         self._update_ego_data()
@@ -2565,6 +2572,24 @@ class BackgroundBehavior(AtomicBehavior):
         self._actors_speed_perc.pop(actor, None)
         if actor in self._all_actors:
             self._all_actors.remove(actor)
+
+    def _remove_stuck_actors(self):
+        """Ours (BG_STUCK_S): remove background vehicles that stood still for BG_STUCK_S, except the ones this behavior
+        or a scenario stopped on purpose (speed percentage 0, hard-break stops)."""
+        from srunner.scenariomanager.timer import GameTime
+        now = GameTime.get_time()
+        for actor in list(self._actors_speed_perc):
+            if not actor.is_alive:
+                continue
+            if self._actors_speed_perc.get(actor, 100) == 0 or actor in self._scenario_stopped_actors:
+                self._still_since.pop(actor.id, None)
+                continue
+            v = actor.get_velocity()
+            if (v.x * v.x + v.y * v.y) ** 0.5 > 0.1:
+                self._still_since.pop(actor.id, None)
+            elif now - self._still_since.setdefault(actor.id, now) > self._stuck_s:
+                self._still_since.pop(actor.id, None)
+                self._destroy_actor(actor)
 
     def _destroy_actor(self, actor):
         """Destroy the actor and all its references"""

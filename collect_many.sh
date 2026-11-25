@@ -8,7 +8,9 @@
 #            Override any of these by exporting them before the call.
 # SNU traffic (ours, off unless exported; "lo,hi" drawn per route): BG_BUS_FRAC (share of background vehicles that are
 #            buses), BG_SPEED (per-vehicle target-speed factor), BG_SPAWN_DIST (vehicle gap [m], upstream 15),
-#            PARKED_OCC (parked cars on the OpenDRIVE parking lanes). Pilot 2026-11-25, route 001 at 0.4 / 0.4-1.1 / 15 /
+#            PARKED_OCC (parked cars on the OpenDRIVE parking lanes), BG_STUCK_S (remove background vehicles still for this
+#            long [s]). snu_v3 (2026-11-25): BG_BUS_FRAC=0,0.67 BG_SPEED=0.3,1.2 BG_SPAWN_DIST=10,30 PARKED_OCC=0,0.9
+#            BG_STUCK_S=20, walkers 0-12. Pilot 2026-11-25, route 001 at 0.4 / 0.4-1.1 / 15 /
 #            0.7: 25 buses + 39 cars + 41 parked, Completed; with 6 walkers the same route timed out (walkers block).
 # Progress: <out_dir>/watchdog.log (collect_watchdog.sh) or the "progress" field of <out_dir>/results/*/*.json
 # Rerun the same command to retry routes that have no result yet.
