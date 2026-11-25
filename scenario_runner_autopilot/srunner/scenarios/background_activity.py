@@ -8,6 +8,7 @@
 Scenario spawning elements to make the town dynamic and interesting
 """
 
+import os
 from collections import OrderedDict
 import py_trees
 
@@ -181,6 +182,17 @@ class BackgroundBehavior(AtomicBehavior):
         self._rng = CarlaDataProvider.get_random_seed()
 
         self._attribute_filter = {'base_type': 'car', 'special_type': '', 'has_lights': True, }
+        # ours (SNU recollection, env "lo,hi" ranges drawn once per route; unset = upstream behaviour):
+        #   BG_BUS_FRAC    share of spawned vehicles that are buses (base_type bus: the SNU campus buses / shuttle)
+        #   BG_SPEED       per-vehicle factor on the target speed (traffic slower / faster than the ego's target)
+        #   BG_SPAWN_DIST  gap between spawned vehicles [m] (upstream 15 on roads / junctions, 40 opposite)
+        def draw(name, default):
+            lo, hi = (float(x) for x in os.environ.get(name, f"{default},{default}").split(","))
+            return lo, hi, self._rng.uniform(lo, hi)
+        self._bus_frac = draw("BG_BUS_FRAC", 0.0)[2]
+        self._speed_lo, self._speed_hi, _ = draw("BG_SPEED", 1.0)
+        self._speed_factor = {}
+        self._spawn_scale = draw("BG_SPAWN_DIST", 15.0)[2] / 15.0
 
         # Global variables
         self._ego_actor = ego_actor
@@ -217,7 +229,7 @@ class BackgroundBehavior(AtomicBehavior):
         self._detection_ratio = 1.5  # Meters the radius increases per m/s of the ego
 
         self._road_extra_front_actors = 0  # For cases where we want more space but not more vehicles
-        self._road_spawn_dist = 15  # Distance between spawned vehicles [m]
+        self._road_spawn_dist = 15 * self._spawn_scale  # Distance between spawned vehicles [m] (ours: x BG_SPAWN_DIST / 15)
         self._road_extra_space = 0  # Extra space for the road vehicles
 
         self._active_road_sources = True
@@ -235,7 +247,7 @@ class BackgroundBehavior(AtomicBehavior):
 
         self._junction_sources_dist = 40  # Distance from the entry sources to the junction [m]
         self._junction_sources_max_actors = 6  # Maximum vehicles alive at the same time per source
-        self._junction_spawn_dist = 15  # Distance between spawned vehicles [m]
+        self._junction_spawn_dist = 15 * self._spawn_scale  # Distance between spawned vehicles [m]
         self._junction_minimum_source_dist = 15  # Minimum distance between sources and their junction
 
         self._junction_source_perc = 80  # Probability [%] of the source being created
@@ -245,7 +257,7 @@ class BackgroundBehavior(AtomicBehavior):
         self._opposite_sources = []
         self._opposite_route_index = 0
 
-        self._opposite_spawn_dist = 40  # Distance between spawned vehicles [m]
+        self._opposite_spawn_dist = 40 * self._spawn_scale  # Distance between spawned vehicles [m]
         self._opposite_sources_dist = 80  # Distance from the ego to the opposite sources [m]. Twice the spawn distance
 
         self._active_opposite_sources = True  # Flag to (de)activate all opposite sources
@@ -2149,9 +2161,14 @@ class BackgroundBehavior(AtomicBehavior):
                                 wp.transform.rotation)
             )
 
+        bus = [self._rng.uniform() < self._bus_frac for _ in spawn_transforms]   # ours: BG_BUS_FRAC
         actors = CarlaDataProvider.request_new_batch_actors(
-            'vehicle.*', len(spawn_transforms), spawn_transforms, True, False, 'background',
-            attribute_filter=self._attribute_filter, tick=False)
+            'vehicle.*', len(spawn_transforms) - sum(bus), [t for t, b in zip(spawn_transforms, bus) if not b], True,
+            False, 'background', attribute_filter=self._attribute_filter, tick=False) or []
+        if any(bus):
+            actors += CarlaDataProvider.request_new_batch_actors(
+                'vehicle.*', sum(bus), [t for t, b in zip(spawn_transforms, bus) if b], True, False, 'background',
+                attribute_filter={'base_type': 'bus', 'special_type': ''}, tick=False) or []
 
         if not actors:
             return actors
@@ -2174,7 +2191,9 @@ class BackgroundBehavior(AtomicBehavior):
         )
         actor = CarlaDataProvider.request_new_actor(
             'vehicle.*', new_transform, rolename='background',
-            autopilot=True, random_location=False, attribute_filter=self._attribute_filter, tick=False)
+            autopilot=True, random_location=False, tick=False,
+            attribute_filter={'base_type': 'bus', 'special_type': ''} if self._rng.uniform() < self._bus_frac
+            else self._attribute_filter)                                # ours: BG_BUS_FRAC
 
         if not actor:
             return actor
@@ -2499,6 +2518,9 @@ class BackgroundBehavior(AtomicBehavior):
         """
         for actor, percentage in self._actors_speed_perc.items():
             speed = self._ego_target_speed * percentage / 100
+            if actor.id not in self._speed_factor:                     # ours: BG_SPEED
+                self._speed_factor[actor.id] = self._rng.uniform(self._speed_lo, self._speed_hi)
+            speed *= self._speed_factor[actor.id]
             if self._scenario_max_speed:
                 speed = min(speed, self._scenario_max_speed)
 

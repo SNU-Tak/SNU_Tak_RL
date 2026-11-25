@@ -96,6 +96,7 @@ class RouteScenario(BasicScenario):
 
         self._parked_ids = []
         self._get_parking_slots()
+        self._park_on_parking_lanes(ego_vehicle)
 
         super(RouteScenario, self).__init__(
             config.name, [ego_vehicle], config, world, debug_mode > 3, False, criteria_enable
@@ -160,6 +161,54 @@ class RouteScenario(BasicScenario):
         self.world.tick()
 
         return ego_vehicle
+
+    def _park_on_parking_lanes(self, ego_vehicle, slot=6.5, max_distance=100, route_step=10, stop_margin=10.0,
+                               ego_clear=10.0):
+        """Ours (SNU recollection): real parked vehicles (physics off) on the OpenDRIVE parking lanes near the route, as
+        the deploy scene has them (carla_snu_taxi_project spawn_parked_vehicles.py: a 6.5 m slot pitch, cars only, bus
+        stops kept free). Env PARKED_OCC "lo,hi": the slot occupancy, drawn once per route; unset / 0 = off."""
+        import xml.etree.ElementTree as ET
+        lo, hi = (float(x) for x in os.environ.get("PARKED_OCC", "0,0").split(","))
+        rng = CarlaDataProvider.get_random_seed()
+        occ = rng.uniform(lo, hi)
+        if occ <= 0:
+            return
+        root = ET.fromstring(self.map.to_opendrive())
+        stops = []
+        for obj in self.world.get_environment_objects(carla.CityObjectLabel.Any):
+            if "stop_sign" in obj.name.lower():
+                stops.append(obj.bounding_box.location)
+        pts = [self.route[i][0].location for i in range(0, len(self.route), route_step)]
+        ego_loc = ego_vehicle.get_location()
+        cars = ["vehicle.tesla.model3", "vehicle.toyota.prius", "vehicle.nissan.patrol_2021", "vehicle.mercedes.coupe_2020",
+                "vehicle.audi.a2"]
+        n = 0
+        for road in root.iter("road"):
+            rid, length = int(road.get("id")), float(road.get("length"))
+            secs = road.find("lanes").findall("laneSection")
+            for k, sec in enumerate(secs):
+                s0 = float(sec.get("s"))
+                s1 = float(secs[k + 1].get("s")) if k + 1 < len(secs) else length
+                for lane in sec.iter("lane"):
+                    if (lane.get("type") or "").lower() != "parking":
+                        continue
+                    s = s0 + slot / 2
+                    while s <= s1 - slot / 2:
+                        wp = self.map.get_waypoint_xodr(rid, int(lane.get("id")), s)
+                        s += slot
+                        if wp is None or rng.uniform() >= occ:
+                            continue
+                        loc = wp.transform.location
+                        if (loc.distance(ego_loc) < ego_clear or min(loc.distance(p) for p in pts) > max_distance
+                                or any(loc.distance(q) < stop_margin + slot / 2 for q in stops)):
+                            continue
+                        tf = carla.Transform(loc + carla.Location(z=0.05), wp.transform.rotation)
+                        actor = CarlaDataProvider.request_new_actor(cars[rng.randint(len(cars))], tf, rolename='parked',
+                                                                    tick=False)
+                        if actor is not None:
+                            actor.set_simulate_physics(False)
+                            n += 1
+        print(f"parked {n} vehicles on parking lanes (occupancy {occ:.2f})", flush=True)
 
     def _get_parking_slots(self, max_distance=100, route_step=10):
         """Spawn parked vehicles."""
