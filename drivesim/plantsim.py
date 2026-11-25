@@ -87,7 +87,7 @@ except ImportError:
     sys.modules["isaaclab.utils"] = _u
 
 from minisim.geometry import obb_overlap, wrap_angle  # noqa: E402
-from minisim.obs import drivable_at, raster_at, raycast, route_points  # noqa: E402
+from minisim.obs import drivable_at, raster_at, raycast, route_frame, route_points  # noqa: E402
 from minisim.config import ObsConfig  # noqa: E402
 from minisim.env import VecEnv  # noqa: E402
 from minisim.judges import logged_agents  # noqa: E402
@@ -110,8 +110,12 @@ OBS_DIM = CRITIC_DIM + KEY_DIM
 # privileged critic input (ours; env only, not in the actor): reactive flag, time left, goal distance + reached,
 # sticky comfort / ttc flags, sustained-overspeed timer, the expert's logged position +1/2/3 s, and for the PRIV_AG
 # nearest agents their position +1/2/3 s (log; IDM agents: along their path at the current speed) + valid + braking
-PRIV_AG, PRIV_T = 10, (1.0, 2.0, 3.0)
-PRIV_DIM = 9 + 2 * len(PRIV_T) + PRIV_AG * (3 * len(PRIV_T) + 1)
+PRIV_AG, PRIV_T = 16, (0.5, 1.0, 2.0, 3.0, 4.0)
+Q_KEYS = ("cross_lane", "centerline", "curb", "comfort", "ttc", "overspeed")
+PRIV_ROUTE = (25.0, 30.0, 40.0, 50.0, 60.0)        # critic route lookahead [m] past the actor's 21.5 m
+# base 9 + current q terms + (progress vs expert, lateral offset, heading error, speed over limit) + expert future
+# + route ahead (lateral, curvature) + per agent (future x, y, valid per PRIV_T; braking; reactive; vx, vy; length, width)
+PRIV_DIM = 9 + len(Q_KEYS) + 4 + 2 * len(PRIV_T) + 2 * len(PRIV_ROUTE) + PRIV_AG * (3 * len(PRIV_T) + 6)
 CRITIC_OBS_DIM = OBS_DIM + PRIV_DIM
 # Deploy control chain (snu_taxi_actuation -> lower controller pedal map -> CARLA vehicle.snu.zoox), measured
 # 2026-11-25 in CARLA (26 lane-following runs + launch tests, flat road): realized accel follows a first-order lag
@@ -644,6 +648,8 @@ class PlantEnv(VecEnv):
         self.over_t[env_idx] = 0.0
         self.a_real[env_idx] = (expert_u(b, sc, t0, self.cfg)[:, 0] * self.cfg.action.accel_scale).clamp(CHAIN["a_min"], CHAIN["a_max"])
         self.launch_t[env_idx] = 0.0
+        for v_ in self.last_q.values():                       # the critic's q terms: fresh episode
+            v_[env_idx] = 1.0
         if self.randomize and self.rest_frac > 0:            # ours: start from rest at the logged pose (reactive envs
             rest = self.reactive[env_idx] & (rand(k) < self.rest_frac)   # only: a replayed follower would ram us)
             ri = env_idx[rest]
@@ -800,6 +806,16 @@ class PlantEnv(VecEnv):
                 (self.goal_s - self.s).clamp(0.0, 100.0) / 50.0, self.goal.float(),
                 self.comf_bad.float(), self.ttc_bad.float(), (self.over_t / OVER_HOLD).clamp(max=2.0),
                 self.a_real / self.cfg.action.accel_scale, self.launch_t]                  # chain state
+        one = torch.ones_like(self.v)
+        base += [self.last_q.get(k, one) for k in Q_KEYS]                          # this decision's reward terms
+        ryaw, _ = route_frame(b, sc, self.s[:, None])
+        base += [((self.s - b.ego_s[sc, t.clamp(max=T - 1)]) / 20.0).clamp(-3.0, 3.0),   # progress vs the expert
+                 self.lat / 2.0, wrap_angle(ryaw[:, 0] - self.yaw) / math.pi,
+                 ((self.v - b.speed_limit[sc]) / 5.0).clamp(-3.0, 3.0)]
+        offs = torch.tensor(PRIV_ROUTE, device=dev)[None]
+        rx, ry = route_points(b, sc, self.s[:, None] + offs)
+        _, rk = route_frame(b, sc, self.s[:, None] + offs)
+        route_ahead = [to_ego(rx, ry)[1] / 20.0, (rk / self.cfg.obs.curv_scale).clamp(-4.0, 4.0)]
         ef = []
         for k in steps:
             L = b.ego_log[sc, (t + k).clamp(max=T - 1)]
@@ -825,10 +841,13 @@ class PlantEnv(VecEnv):
             v_ = g(fv) * sel
             fut += [lx / 50.0 * v_, ly / 50.0 * v_, v_]
         brk = g((self.brk_cand | self.brk_on).float()) * sel
-        agf = torch.stack(fut + [brk], -1)                                        # (N, k, 3 len(PRIV_T) + 1)
+        avx, avy = g(ag[..., 3]), g(ag[..., 4])
+        cur = [(avx * c + avy * si) / 10.0 * sel, (-avx * si + avy * c) / 10.0 * sel,
+               g(b.agents_size[sc][..., 0]) / 10.0 * sel, g(b.agents_size[sc][..., 1]) / 5.0 * sel]
+        agf = torch.stack(fut + [brk, g(live.float()) * sel] + cur, -1)          # (N, k, 3 len(PRIV_T) + 6)
         if k_ < PRIV_AG:
             agf = torch.cat([agf, torch.zeros(agf.shape[0], PRIV_AG - k_, agf.shape[2], device=dev)], 1)
-        return torch.cat([torch.stack(base + ef, 1), agf.flatten(1)], 1)
+        return torch.cat([torch.stack(base + ef, 1), torch.cat(route_ahead, 1), agf.flatten(1)], 1)
 
     def _obs_dict(self):
         hist = self.hist if hasattr(self, "hist") else hist_from_log(self.bank, self.sc, self.t, self.cfg)  # VecEnv init

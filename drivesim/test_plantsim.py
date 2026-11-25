@@ -157,7 +157,12 @@ assert (pr[:, 0] == 1).all() and ((pr[:, 1] > 0) & (pr[:, 1] <= 1)).all()     # 
 critic0 = P.make_critic("cpu", actor)
 assert all(not p_.requires_grad for p_ in critic0.bev.parameters()), "bev not frozen"
 assert critic0(co).squeeze(-1).shape == (S,), critic0(co).shape
-print("privileged critic ok:", P.PRIV_DIM, "privileged dims,", round(float(pr[:, 15::10].sum(1).mean()), 1), "agents with a 1 s future on average")
+na = 9 + len(P.Q_KEYS) + 4 + 2 * len(P.PRIV_T) + 2 * len(P.PRIV_ROUTE)
+per = 3 * len(P.PRIV_T) + 6
+ag1 = pr[:, na:].view(pr.shape[0], P.PRIV_AG, per)[..., 3 * P.PRIV_T.index(1.0) + 2]   # valid flag at +1 s
+q0 = pr[:, 9:9 + len(P.Q_KEYS)]
+assert ((q0 >= 0) & (q0 <= 1)).all()
+print("privileged critic ok:", P.PRIV_DIM, "privileged dims,", round(float(ag1.sum(1).mean()), 1), "agents with a 1 s future on average")
 
 # --- reactive agents: an IDM vehicle never drives into a stopped ego
 env = P.PlantEnv(bank, cfg, num_envs=S, project=False, randomize=True, reactive_frac=1.0, front_brake=False)
