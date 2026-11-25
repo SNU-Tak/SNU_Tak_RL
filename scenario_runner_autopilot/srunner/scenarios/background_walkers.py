@@ -81,7 +81,7 @@ class BackgroundWalkers(AtomicBehavior):
             cross = {"trigger": random.uniform(12, 45), "dir": _flat(target - loc), "len": loc.distance(target) + 1.0,
                      "speed": random.uniform(2.5, 4.0) if run else random.uniform(1.0, 2.5), "start": None}
         self._walkers.append({"actor": actor, "along": random.choice([1, -1]), "speed": random.uniform(0.8, 1.6),
-                              "cross": cross})
+                              "cross": cross, "chk": (loc, self._tick), "turned": False})
 
     @staticmethod
     def _touching(loc, vehicles, margin=0.3):
@@ -113,6 +113,36 @@ class BackgroundWalkers(AtomicBehavior):
         w["actor"].apply_control(carla.WalkerControl(_flat(side_wp.transform.get_forward_vector() * w["along"]),
                                                      w["speed"]))
 
+    STALL_TICKS, STALL_MOVE = 60, 0.3   # 3 s at 20 Hz, [m]
+
+    def _stalled(self, w):
+        """A walker that cannot go on (its way is blocked: a curb, a parked car, a bus stop shelter) used to keep
+        pushing forever, standing in the lane, and the expert waited: 40 % of the 2026-11 SNU frames were such stops.
+        Stalled for STALL_TICKS: the first time it turns back the way it came (a pedestrian steps back to the sidewalk),
+        the second time it is removed. Returns True to remove."""
+        loc0, t0 = w["chk"]
+        if self._tick - t0 < self.STALL_TICKS:
+            return False
+        loc = w["actor"].get_location()
+        w["chk"] = (loc, self._tick)
+        if loc.distance(loc0) >= self.STALL_MOVE or self._on_sidewalk(loc):
+            return False
+        if w["turned"]:
+            return True
+        w["turned"] = True
+        c = w["cross"]
+        if c is not None and c["start"] is not None:      # back to where the crossing started
+            c["dir"] = carla.Vector3D(-c["dir"].x, -c["dir"].y, 0.0)
+            c["len"] = loc.distance(c["start"]) + 1.0
+            c["start"] = loc
+        w["along"] = -w["along"]
+        return False
+
+    def _on_sidewalk(self, loc):
+        """Standing on the sidewalk far from the ego's path is fine (not a stall worth acting on)."""
+        side_wp = self._map.get_waypoint(loc, project_to_road=True, lane_type=carla.LaneType.Sidewalk)
+        return side_wp is not None and side_wp.transform.location.distance(loc) < 1.0
+
     def update(self):
         self._tick += 1
         ego_dist, ego_loc = self._ego_progress()
@@ -123,7 +153,7 @@ class BackgroundWalkers(AtomicBehavior):
         for w in self._walkers:
             d = w["actor"].get_location().distance(ego_loc)
             behind = (w["actor"].get_location() - ego_loc).dot(self._ego.get_transform().get_forward_vector()) < -30
-            if d > 120 or behind or self._touching(w["actor"].get_location(), vehicles):
+            if d > 120 or behind or self._touching(w["actor"].get_location(), vehicles) or self._stalled(w):
                 CarlaDataProvider.remove_actor_by_id(w["actor"].id)
             else:
                 self._steer(w, ego_loc)
