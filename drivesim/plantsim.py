@@ -109,8 +109,16 @@ OBS_DIM = CRITIC_DIM + KEY_DIM
 # sticky comfort / ttc flags, sustained-overspeed timer, the expert's logged position +1/2/3 s, and for the PRIV_AG
 # nearest agents their position +1/2/3 s (log; IDM agents: along their path at the current speed) + valid + braking
 PRIV_AG, PRIV_T = 10, (1.0, 2.0, 3.0)
-PRIV_DIM = 7 + 2 * len(PRIV_T) + PRIV_AG * (3 * len(PRIV_T) + 1)
+PRIV_DIM = 9 + 2 * len(PRIV_T) + PRIV_AG * (3 * len(PRIV_T) + 1)
 CRITIC_OBS_DIM = OBS_DIM + PRIV_DIM
+# Deploy control chain (snu_taxi_actuation -> lower controller pedal map -> CARLA vehicle.snu.zoox), measured
+# 2026-11-25 in CARLA (26 lane-following runs + launch tests, flat road): realized accel follows a first-order lag
+# tau 0.1 s of the command clipped to [-6, 2.2] (throttle max 0.75 / brake max 0.6; per-decision error 0.12 m/s^2,
+# vs 0.34 for the ideal kinematic step); from rest nothing moves for 0.25 s + the stop-hold brake until the speed
+# reference passes 0.05 m/s (0.05 / a), then the launch surge gives the command at once (time to 0.2 m/s within
+# 0.05 s for a = 0.2..2); curvature tracks at once with gain 0.965 below 6 m/s, 1.01 above.
+# Not modelled: grade compensation error (+-0.2..0.4 m/s^2 on 4-15 deg slopes, sim is flat).
+CHAIN = dict(a_min=-6.0, a_max=2.2, tau=0.1, launch_dead=0.25, hold_v=0.05, k_gain_slow=0.965, k_slow_v=6.0)
 V_MAX_FACTOR = 1.2                   # deploy: actuation v_max = speed limit x 1.2 (launch, planner:=rl)
 STOP_V, STOP_CAP = 0.1, 10.0         # "stopped" below this speed [m/s]; time stopped capped [s]
 BEV_PX, BEV_RES = 128, 0.5           # PlanT's BEV: 128 x 128 px at 0.5 m, ego at the centre, ahead = row 0
@@ -572,8 +580,8 @@ class PlantEnv(VecEnv):
     for the window end (bootstrapped), info["episodes"]."""
 
     def __init__(self, bank, cfg, num_envs, seed=0, project=True, randomize=False, reactive_frac=0.0, max_start=70,
-                 front_brake=None, rest_frac=0.0):
-        self.project, self.rest_frac = project, rest_frac
+                 front_brake=None, rest_frac=0.0, chain=False):
+        self.project, self.rest_frac, self.chain = project, rest_frac, chain
         self.randomize, self.reactive_frac, self.max_start = randomize, reactive_frac, max_start
         self.front_brake = randomize if front_brake is None else front_brake    # training diversity, not in eval
         super().__init__(bank, cfg, num_envs=num_envs, auto_reset=False, scenario_ids=None, seed=seed)
@@ -590,6 +598,7 @@ class PlantEnv(VecEnv):
         self.prev = {k: torch.full((n,), float("nan"), device=dev) for k in ("a", "lat", "yaw_rate")}
         self.hist = torch.zeros(n, HIST_DIM, device=dev)     # layout of hist_from_log
         self.over_t = f()                                     # time over limit + OVER_MARGIN [s]
+        self.a_real, self.launch_t = f(), f()                 # deploy chain: realized accel, time waiting at rest
         self.released, self.brk_cand, self.brk_on = nb(A), nb(A), nb(A)
         self.idm_s, self.idm_v = torch.zeros(n, A, device=dev), torch.zeros(n, A, device=dev)
         self.tab = _idm_tables(bank) if (reactive_frac > 0 or self.front_brake) else None
@@ -631,10 +640,13 @@ class PlantEnv(VecEnv):
         self.reactive[env_idx] = rand(k) < self.reactive_frac
         self.hist[env_idx] = hist_from_log(b, sc, t0, self.cfg)
         self.over_t[env_idx] = 0.0
+        self.a_real[env_idx] = (expert_u(b, sc, t0, self.cfg)[:, 0] * self.cfg.action.accel_scale).clamp(CHAIN["a_min"], CHAIN["a_max"])
+        self.launch_t[env_idx] = 0.0
         if self.randomize and self.rest_frac > 0:            # ours: start from rest at the logged pose (reactive envs
             rest = self.reactive[env_idx] & (rand(k) < self.rest_frac)   # only: a replayed follower would ram us)
             ri = env_idx[rest]
             self.v[ri] = 0.0
+            self.a_real[ri] = 0.0
             h = torch.zeros(len(ri), HIST_DIM, device=dev)
             h[:, -2] = rand(len(ri)) * 5.0                    # stopped for 0-5 s already
             h[:, -1] = 1.0
@@ -784,7 +796,8 @@ class PlantEnv(VecEnv):
         steps = [round(tau / self.cfg.dt) for tau in PRIV_T]
         base = [self.reactive.float(), (T - 1 - t).float() / (T - 1),
                 (self.goal_s - self.s).clamp(0.0, 100.0) / 50.0, self.goal.float(),
-                self.comf_bad.float(), self.ttc_bad.float(), (self.over_t / OVER_HOLD).clamp(max=2.0)]
+                self.comf_bad.float(), self.ttc_bad.float(), (self.over_t / OVER_HOLD).clamp(max=2.0),
+                self.a_real / self.cfg.action.accel_scale, self.launch_t]                  # chain state
         ef = []
         for k in steps:
             L = b.ego_log[sc, (t + k).clamp(max=T - 1)]
@@ -823,6 +836,18 @@ class PlantEnv(VecEnv):
             return {"actor_observations": o, "critic_observations": None}
         return {"actor_observations": o, "critic_observations": torch.cat([o, self._privileged()], 1)}
 
+    def _chain(self, u):
+        """One sim step of the deploy control chain (CHAIN): the command -> what the zoox realizes."""
+        dt, acs = self.cfg.dt, self.cfg.action.accel_scale
+        a = (u[:, 0] * acs).clamp(CHAIN["a_min"], CHAIN["a_max"])
+        rest = self.v < CHAIN["hold_v"]
+        wait = rest & (a > 0) & (self.launch_t < CHAIN["launch_dead"] + CHAIN["hold_v"] / a.clamp(min=1e-3))
+        self.launch_t = torch.where(rest & (a > 0), self.launch_t + dt, torch.zeros_like(a))
+        lag = self.a_real + (torch.where(wait, torch.zeros_like(a), a) - self.a_real) * (dt / (CHAIN["tau"] + dt))
+        self.a_real = torch.where(rest & (a > 0) & ~wait, a, lag)          # launch: no lag after the dead time
+        gain = torch.where(self.v < CHAIN["k_slow_v"], CHAIN["k_gain_slow"], 1.0)
+        return torch.stack([self.a_real / acs, u[:, 1] * gain], 1)
+
     def step(self, u):
         dev = self.device
         u = torch.as_tensor(u, dtype=torch.float32, device=dev).clamp(-1.0, 1.0)
@@ -843,7 +868,7 @@ class PlantEnv(VecEnv):
         for _ in range(DECISION):
             c0 = self.flag["collision"].clone()
             self._idm_advance()
-            _, _, d, _ = VecEnv.step(self, u_exec)
+            _, _, d, _ = VecEnv.step(self, self._chain(u_exec) if self.chain else u_exec)
             done |= d
             coll |= self.flag["collision"] & ~c0          # any new contact, also when stopped / not our fault (user)
             self._release()
@@ -993,7 +1018,7 @@ def unexplained_stop(obs, u, a_go=0.3, ahead=20.0, half=3.0, accel_scale=8.0):
 
 # ----------------------------------------------------------------------------- closed-loop evaluation
 @torch.no_grad()
-def evaluate(actor, bank, cfg, ids, project=True, batch=256, reactive=False):
+def evaluate(actor, bank, cfg, ids, project=True, batch=256, reactive=False, chain=False):
     """Deterministic closed loop (flow x0 = 0) from the logged start; mean episode metrics. ``reactive``: every
     moving vehicle is an IDM agent (else log replay)."""
     actor.eval()
@@ -1001,7 +1026,7 @@ def evaluate(actor, bank, cfg, ids, project=True, batch=256, reactive=False):
     ids = torch.as_tensor(ids, device=bank.route.device)
     for a in range(0, len(ids), batch):
         sub = ids[a:a + batch]
-        env = PlantEnv(bank, cfg, num_envs=len(sub), project=project, reactive_frac=1.0 if reactive else 0.0)
+        env = PlantEnv(bank, cfg, num_envs=len(sub), project=project, reactive_frac=1.0 if reactive else 0.0, chain=chain)
         obs, _ = env.reset(sub)
         alive = torch.ones(len(sub), dtype=torch.bool, device=env.device)
         while bool(alive.any()):

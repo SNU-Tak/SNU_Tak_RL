@@ -61,9 +61,10 @@ ap.add_argument("--kl-min", type=float, default=0.01)
 ap.add_argument("--kl-skip", type=float, default=0.0, help="skip minibatches whose approx KL exceeds this (0: off; dual-clip instead)")
 ap.add_argument("--dual-clip", type=float, default=3.0, help="dual-clip PPO bound for A < 0 (0: off)")
 ap.add_argument("--no-project", action="store_true")
+ap.add_argument("--no-chain", action="store_true", help="ideal (a, kappa) instead of the measured deploy control chain (plantsim.CHAIN)")
 ap.add_argument("--limit", type=int, default=0)
 ap.add_argument("--snu-buses", type=float, default=2 / 3, help="share of the still vehicles in SNU windows made bus-sized (deploy scene, plantsim.snu_buses); 0: off")
-ap.add_argument("--snu-limit-kmh", type=float, default=30.0, help="RL pool: SNU windows with this speed limit only (deploy runs rl_speed_limit_kmh 30); 0: all")
+ap.add_argument("--snu-limit-kmh", type=float, default=0.0, help="RL pool: SNU windows with this speed limit only (deploy runs rl_speed_limit_kmh 30); 0: all")
 ap.add_argument("--sources", default="plant", choices=("plant", "plant_snu", "all"), help="plant: PlanT 2.0 HF data only; plant_snu: + our SNU map windows")
 ap.add_argument("--eval-every", type=int, default=50)
 ap.add_argument("--eval-num", type=int, default=0, help="first N moving validation windows (0: all)")
@@ -87,7 +88,7 @@ va = P.moving_ids(bank, va)                         # evaluation: windows where 
 va_snu = [i for i in va if P.is_snu(bank.tokens[i])]  # SNU windows: own eval, so "eval" stays comparable
 va = [i for i in va if not P.is_snu(bank.tokens[i])]
 env = P.PlantEnv(bank, cfg, num_envs=A.envs, project=not A.no_project, randomize=not A.no_randomize,
-                 reactive_frac=A.reactive_frac, rest_frac=A.rest_frac)
+                 reactive_frac=A.reactive_frac, rest_frac=A.rest_frac, chain=not A.no_chain)
 env.pool = torch.tensor(tr, device=env.device)
 print(f"{bank}  train {len(tr)}  val {len(va)}  val SNU {len(va_snu)}  envs {A.envs}")
 
@@ -152,11 +153,11 @@ for it in range(1, A.iters + 1):
            **{k: (float(v) if torch.is_tensor(v) or isinstance(v, (int, float)) else v) for k, v in stats.items()}}
     if it % A.eval_every == 0 or it == A.iters:
         ev = va[:A.eval_num] if A.eval_num > 0 else va
-        rec["eval"] = P.evaluate(actor, bank, cfg, ev, project=not A.no_project)
-        rec["eval_reactive"] = P.evaluate(actor, bank, cfg, ev, project=not A.no_project, reactive=True)
+        rec["eval"] = P.evaluate(actor, bank, cfg, ev, project=not A.no_project, chain=not A.no_chain)
+        rec["eval_reactive"] = P.evaluate(actor, bank, cfg, ev, project=not A.no_project, reactive=True, chain=not A.no_chain)
         if va_snu:
-            rec["eval_snu"] = P.evaluate(actor, bank, cfg, va_snu, project=not A.no_project)
-            rec["eval_snu_reactive"] = P.evaluate(actor, bank, cfg, va_snu, project=not A.no_project, reactive=True)
+            rec["eval_snu"] = P.evaluate(actor, bank, cfg, va_snu, project=not A.no_project, chain=not A.no_chain)
+            rec["eval_snu_reactive"] = P.evaluate(actor, bank, cfg, va_snu, project=not A.no_project, reactive=True, chain=not A.no_chain)
         ck = {"actor": actor.model.state_dict(), "critic": critic.state_dict(), "iter": it, "args": vars(A)}
         torch.save(ck, os.path.join(A.out, f"rl_{it:05d}.pt"))
         torch.save(ck, os.path.join(A.out, "last.pt"))

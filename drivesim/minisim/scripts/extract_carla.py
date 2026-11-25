@@ -48,6 +48,7 @@ TYPE = {"car": 0, "walker": 1, "static_car": 0, "static": 3}   # parked cars = v
 MAX_AGENTS = 32
 MAX_DEV = 2.0                               # m, rebuilt ego vs the raw log (else the window is dropped)
 ACT = ActionConfig()
+A_RANGE = (-ACT.accel_scale, ACT.accel_scale)   # rebuilt ego accel limits; --accel-range -6,2.2 = deploy chain (plantsim.CHAIN)
 KP, KD = 2.0, 2.0                           # progress tracking of the rebuilt ego (1/s^2, 1/s)
 MAX_JUMP = 10.0                             # m per 0.25 s source frame (40 m/s)
 ROUTE_AHEAD = 60.0                          # route must run this far past the window end (50 m lookahead)
@@ -202,7 +203,7 @@ def make_window(token, town, ego, actors, plan, f0, out_dir):
         x_, y_, psi, v = egolog[-1]
         # feed-forward + PD on the smoothed progress: a clipped hard brake would otherwise overshoot
         u = acc[k] + KP * (s_s[k] - sk) + KD * (v_s[k] - v)
-        v2 = float(np.clip(v + np.clip(u, -ACT.accel_scale, ACT.accel_scale) * DT, 0.0, ACT.v_max))
+        v2 = float(np.clip(v + np.clip(u, *A_RANGE) * DT, 0.0, ACT.v_max))
         d = 0.5 * (v + v2) * DT
         kap = float(np.clip(np.interp(sk + 0.5 * d, rs, rcurv), -ACT.curv_scale, ACT.curv_scale))
         sk += d
@@ -307,8 +308,12 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--stride", type=int, default=40, help="source frames between window starts (10 s)")
     ap.add_argument("--limit", type=int, default=0, help="first N routes only")
+    ap.add_argument("--accel-range", default="", help="lo,hi rebuilt-ego accel [m/s^2], e.g. -6,2.2 (the zoox chain)")
     A = ap.parse_args()
     os.makedirs(A.out, exist_ok=True)
+    global A_RANGE
+    if A.accel_range:                                  # forked workers inherit it
+        A_RANGE = tuple(float(x) for x in A.accel_range.split(","))
     routes = sorted(d for d in glob.glob(os.path.join(A.data, "*", "*")) if os.path.isdir(os.path.join(d, "boxes")))
     if A.limit:
         routes = routes[:A.limit]

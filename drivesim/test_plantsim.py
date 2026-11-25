@@ -244,5 +244,22 @@ if snu:
     v_before = env.v.clone()
     env.step(torch.tensor([[1.0, 0.0]]).repeat(sb.S, 1))
     assert (env.v <= v_before + 1e-4).all(), (env.v - v_before)
+    # chain model vs the CARLA measurements (2026-11-25): time to 0.2 m/s from rest, accel ceiling
+    env = P.PlantEnv(sb, cfg, num_envs=sb.S, chain=True)
+    for a_cmd, t_meas in ((0.5, 0.75), (1.0, 0.50), (2.0, 0.35)):
+        env.reset()
+        env.v[:], env.a_real[:], env.launch_t[:] = 0.0, 0.0, 0.0
+        tt, t02 = 0.0, None
+        while t02 is None and tt < 3.0:
+            env.step(torch.tensor([[a_cmd / 8, 0.0]]).repeat(sb.S, 1))
+            tt += 0.2
+            if (env.v > 0.2).float().mean() > 0.5:
+                t02 = tt
+        assert t02 is not None and abs(t02 - t_meas) <= 0.3, (a_cmd, t02, t_meas)   # 0.2 s decision grid
+    env.reset()
+    v0 = env.v.clone()
+    env.step(torch.tensor([[1.0, 0.0]]).repeat(sb.S, 1))
+    moving = v0 > 1.0
+    assert ((env.v - v0)[moving] / 0.2 <= P.CHAIN["a_max"] + 1e-3).all()
     print(f"deploy alignment ok: rays {ray_ok:.4f} bev {bev_ok:.4f} equal to h5_bank; {nb} buses in {sb.S} SNU windows")
 print("plantsim self-check OK")
