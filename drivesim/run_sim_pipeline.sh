@@ -3,7 +3,7 @@
 # Usage: ./run_sim_pipeline.sh [run name]           (outputs in ../runs/<run name>/{bc,rl}, logs bc.log / rl.log)
 # Env: BC_STEPS (60000) BC_BATCH (256) RL_ITERS (900) ENVS (512) ROLLOUTS (32) MEM (30G)
 #      SKIP_BC=1 (reuse <run>/bc/last.pt)  DATA (../datasets/sim_v3)  INIT (PlanT-Flow v2 checkpoint)
-#      SOURCES (plant; plant_snu = + SNU campus windows, needs DATA=../datasets/sim_v4)
+#      SNU_BUSES (2/3; 0 for data collected with real buses, snu_v3+)  SOURCES (plant; plant_snu = + SNU campus windows, needs DATA=../datasets/sim_v4)
 set -eo pipefail
 cd "$(dirname "$0")"
 RUN=${1:-sim_$(date +%m%d_%H%M)}
@@ -22,7 +22,7 @@ free -g | sed -n 2p | sed 's/^/RAM: /'
 
 if [ -z "$SKIP_BC" ]; then
   $CAP $PY train_bc.py --data "$DATA" --init "$INIT" --out "$OUT/bc" --device cuda --amp \
-    --steps "${BC_STEPS:-60000}" --batch "${BC_BATCH:-256}" --sources "${SOURCES:-plant}" 2>&1 | tee -a "$OUT/bc.log"
+    --steps "${BC_STEPS:-60000}" --batch "${BC_BATCH:-256}" --sources "${SOURCES:-plant}" --snu-buses "${SNU_BUSES:-0.6667}" 2>&1 | tee -a "$OUT/bc.log"
 fi
 $CAP $PY train_rl.py --data "$DATA" --init "$OUT/bc/last.pt" --out "$OUT/rl" --device cuda \
-  --envs "${ENVS:-512}" --rollouts "${ROLLOUTS:-32}" --iters "${RL_ITERS:-900}" --sources "${SOURCES:-plant}" 2>&1 | tee -a "$OUT/rl.log"
+  --envs "${ENVS:-512}" --rollouts "${ROLLOUTS:-32}" --iters "${RL_ITERS:-900}" --sources "${SOURCES:-plant}" --snu-buses "${SNU_BUSES:-0.6667}" 2>&1 | tee -a "$OUT/rl.log"
