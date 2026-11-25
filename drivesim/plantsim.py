@@ -115,7 +115,11 @@ Q_KEYS = ("cross_lane", "centerline", "curb", "comfort", "ttc", "overspeed")
 PRIV_ROUTE = (25.0, 30.0, 40.0, 50.0, 60.0)        # critic route lookahead [m] past the actor's 21.5 m
 # base 9 + current q terms + (progress vs expert, lateral offset, heading error, speed over limit) + expert future
 # + route ahead (lateral, curvature) + per agent (future x, y, valid per PRIV_T; braking; reactive; vx, vy; length, width)
-PRIV_DIM = 9 + len(Q_KEYS) + 4 + 2 * len(PRIV_T) + 2 * len(PRIV_ROUTE) + PRIV_AG * (3 * len(PRIV_T) + 6)
+N_SOLID_RAY = 16                                  # critic: distance to a solid lane marking (the cross_lane term)
+RAW_DIM = 9                                       # the reward's raw inputs: accel, lat accel, jerk, lat jerk, yaw rate,
+                                                  # yaw accel, ttc, cross flag, near-curb flag -- see PlantEnv._quality
+# base 9 + q terms + 4 + raw reward inputs 8 + goal (x, y, potential) 3 + solid-marking rays + expert future + route ahead + agents
+PRIV_DIM = 9 + len(Q_KEYS) + 4 + RAW_DIM + 3 + N_SOLID_RAY + 2 * len(PRIV_T) + 2 * len(PRIV_ROUTE) + PRIV_AG * (3 * len(PRIV_T) + 6)
 CRITIC_OBS_DIM = OBS_DIM + PRIV_DIM
 # Deploy control chain (snu_taxi_actuation -> lower controller pedal map -> CARLA vehicle.snu.zoox), measured
 # 2026-11-25 in CARLA (26 lane-following runs + launch tests, flat road): realized accel follows a first-order lag
@@ -232,6 +236,17 @@ def bev_from_key(key):
 
 
 BEV_SOURCE = bev_from_key
+
+
+def solid_rays(bank, sc, x, y, yaw, n=N_SOLID_RAY):
+    """(B, n) distance to the first solid lane marking (raster bit 2, the cross_lane term) along n rays, as raycast."""
+    dev = x.device
+    samples = torch.as_tensor(RAY_SAMPLES, dtype=torch.float32, device=dev)
+    ang = yaw[:, None] + torch.arange(n, device=dev, dtype=torch.float32) * (2 * math.pi / n) - math.pi
+    px = x[:, None, None] + samples * torch.cos(ang)[:, :, None]
+    py = y[:, None, None] + samples * torch.sin(ang)[:, :, None]
+    hit = drivable_at(bank, sc, px, py, bit=2)
+    return torch.where(hit.any(-1), samples[hit.to(torch.uint8).argmax(-1)], samples[-1])
 
 
 def h5_bank(town, h5_dir=None):
@@ -650,6 +665,8 @@ class PlantEnv(VecEnv):
         self.launch_t[env_idx] = 0.0
         for v_ in self.last_q.values():                       # the critic's q terms: fresh episode
             v_[env_idx] = 1.0
+        if hasattr(self, "last_raw"):
+            self.last_raw[env_idx] = 0.0
         if self.randomize and self.rest_frac > 0:            # ours: start from rest at the logged pose (reactive envs
             rest = self.reactive[env_idx] & (rand(k) < self.rest_frac)   # only: a replayed follower would ram us)
             ri = env_idx[rest]
@@ -812,6 +829,14 @@ class PlantEnv(VecEnv):
         base += [((self.s - b.ego_s[sc, t.clamp(max=T - 1)]) / 20.0).clamp(-3.0, 3.0),   # progress vs the expert
                  self.lat / 2.0, wrap_angle(ryaw[:, 0] - self.yaw) / math.pi,
                  ((self.v - b.speed_limit[sc]) / 5.0).clamp(-3.0, 3.0)]
+        raw = self.last_raw if hasattr(self, "last_raw") else torch.zeros(len(self.v), RAW_DIM, device=dev)
+        if raw.shape[1] < RAW_DIM:
+            raw = torch.zeros(len(self.v), RAW_DIM, device=dev)
+        base += list(raw.unbind(1))
+        gx, gy = to_ego(self.goal_xy[:, 0:1], self.goal_xy[:, 1:2])
+        base += [(gx[:, 0] / 50.0).clamp(-3.0, 3.0), (gy[:, 0] / 50.0).clamp(-3.0, 3.0), self.phi]
+        solid = solid_rays(b, sc, self.x, self.y, self.yaw) / RAY_SAMPLES[-1]
+        base += list(solid.unbind(1))
         offs = torch.tensor(PRIV_ROUTE, device=dev)[None]
         rx, ry = route_points(b, sc, self.s[:, None] + offs)
         _, rk = route_frame(b, sc, self.s[:, None] + offs)
@@ -964,6 +989,10 @@ class PlantEnv(VecEnv):
         q["ttc"], self.ttc_bad = sticky(((ttc - TTC_MIN) / (TTC_HORIZON - TTC_MIN)).clamp(0.0, 1.0),
                                         self.ttc_bad, ttc <= TTC_MIN, STICKY_TTC)
         self.last_q = q
+        f = lambda z, sc_: torch.nan_to_num(z / sc_, nan=0.0).clamp(-3.0, 3.0)  # noqa: E731
+        self.last_raw = torch.stack([f(acc, 4.0), f(lat, 5.0), f((acc - p["a"]) / dtd, 4.0),
+                                     f((lat - p["lat"]) / dtd, 4.0), f(yaw_rate, 1.0), f((yaw_rate - p["yaw_rate"]) / dtd, 2.0),
+                                     ttc.clamp(0.0, TTC_HORIZON) / TTC_HORIZON, cross.float(), near_curb.float()], 1)
         return torch.stack(list(q.values())).prod(0) / self.H
 
 

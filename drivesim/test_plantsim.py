@@ -157,7 +157,7 @@ assert (pr[:, 0] == 1).all() and ((pr[:, 1] > 0) & (pr[:, 1] <= 1)).all()     # 
 critic0 = P.make_critic("cpu", actor)
 assert all(not p_.requires_grad for p_ in critic0.bev.parameters()), "bev not frozen"
 assert critic0(co).squeeze(-1).shape == (S,), critic0(co).shape
-na = 9 + len(P.Q_KEYS) + 4 + 2 * len(P.PRIV_T) + 2 * len(P.PRIV_ROUTE)
+na = 9 + len(P.Q_KEYS) + 4 + P.RAW_DIM + 3 + P.N_SOLID_RAY + 2 * len(P.PRIV_T) + 2 * len(P.PRIV_ROUTE)
 per = 3 * len(P.PRIV_T) + 6
 ag1 = pr[:, na:].view(pr.shape[0], P.PRIV_AG, per)[..., 3 * P.PRIV_T.index(1.0) + 2]   # valid flag at +1 s
 q0 = pr[:, 9:9 + len(P.Q_KEYS)]
