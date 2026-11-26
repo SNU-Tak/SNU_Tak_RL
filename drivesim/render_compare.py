@@ -132,7 +132,8 @@ def render(k):
             if ended and fail(r):
                 ax.plot(x, y, marker="X", ms=20, color=c, mec="white", mew=1.8, zorder=8)
             ax.set_xlim(x - 28, x + 28)
-            ax.set_ylim(y - 20, y + 20)
+            ax.set_ylim(y + 20, y - 20)                         # CARLA is left-handed: flip y, else right-hand
+                                                                # traffic is drawn mirrored (driving on the left)
             ax.set_aspect("equal")
             ax.set_xticks([])
             ax.set_yticks([])
