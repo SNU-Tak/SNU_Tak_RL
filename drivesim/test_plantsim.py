@@ -145,6 +145,37 @@ for _ in range(40):
 assert braked > 0 and (env.t_start <= 70).all()
 print(f"insertion / braking ok: braking agent-steps {braked}, held-back agent-steps {held}, releases {rel}")
 
+# --- ours (2026-11-26): stay-stopped front brakes -> blocked -> pass window; slow penalty; sidewalk walkers ignored
+P.BRAKE_TRIG, P.BRAKE_STAY, trig0, stay0 = 1.0, 1.0, P.BRAKE_TRIG, P.BRAKE_STAY
+env = P.PlantEnv(bank, cfg, num_envs=S, project=True, randomize=True, reactive_frac=0.0)
+env.reset(torch.arange(S))
+ag0, _ = env.agent_state()
+c, s_ = torch.cos(env.yaw)[:, None], torch.sin(env.yaw)[:, None]
+dx, dy = ag0[..., 0] - env.x[:, None], ag0[..., 1] - env.y[:, None]
+env.brk_cand = env.released & (bank.agents_type[env.sc] == 0) & (dx * c + dy * s_ > 0) & \
+    ((-dx * s_ + dy * c).abs() < P.BRAKE_LAT)
+brake = torch.tensor([[-1.0, 0.0]]).expand(S, 2)
+alive, opened, r_slow = torch.ones(S, dtype=torch.bool), torch.zeros(S, dtype=torch.bool), []
+for _ in range(60):                                     # 12 s holding the brake
+    _, r, term, info = env.step(brake)
+    if "episodes" in info:
+        alive[info["episodes"]["env_index"]] = False
+    opened |= alive & (env.pass_t == P.PASS_T)
+    assert ((env.block_t >= P.BLOCK_WAIT) <= (env.pass_t == P.PASS_T)).all()
+    late = alive & (env.slow_t >= P.SLOW_HOLD) & (env.v < 0.01) & ~env.goal
+    r_slow += r[late].tolist()
+assert env.brk_stay.any() and (env.idm_v[env.brk_stay & env.brk_on] < 1e-3).all(), "stay-stopped brakes moved"
+assert r_slow and max(r_slow) <= 1.0 / env.H - 0.99 * P.W_SLOW + 1e-6, max(r_slow, default=None)
+(gap, _), _, (k, vlead) = P.corridor(env)
+ag, av = env.agent_state()
+ped_lead = (gap < 1e3) & (bank.agents_type[env.sc].gather(1, k[:, None])[:, 0] == 1)
+lx, ly = ag[..., 0].gather(1, k[:, None])[:, 0], ag[..., 1].gather(1, k[:, None])[:, 0]
+on_road = P.drivable_at(bank, env.sc, lx[:, None], ly[:, None])[:, 0]
+spd = torch.hypot(ag[..., 3], ag[..., 4]).gather(1, k[:, None])[:, 0]
+assert (~ped_lead | on_road | (spd > 0.3)).all(), "a still walker off the road counted as in the way"
+P.BRAKE_TRIG, P.BRAKE_STAY = trig0, stay0
+print(f"pass / slow ok: pass window opened in {int(opened.sum())} envs, {len(r_slow)} slow-penalised decisions")
+
 # --- starts from rest (reactive envs only)
 env = P.PlantEnv(bank, cfg, num_envs=S, randomize=True, reactive_frac=1.0, rest_frac=1.0)
 env.reset(torch.arange(S))
@@ -159,7 +190,7 @@ assert all(not p_.requires_grad for p_ in critic0.bev.parameters()), "bev not fr
 assert critic0(co).squeeze(-1).shape == (S,), critic0(co).shape
 na = 9 + len(P.Q_KEYS) + 4 + P.RAW_DIM + 3 + P.N_SOLID_RAY + 2 * len(P.PRIV_T) + 2 * len(P.PRIV_ROUTE)
 per = 3 * len(P.PRIV_T) + 6
-ag1 = pr[:, na:].view(pr.shape[0], P.PRIV_AG, per)[..., 3 * P.PRIV_T.index(1.0) + 2]   # valid flag at +1 s
+ag1 = pr[:, na:na + P.PRIV_AG * per].view(pr.shape[0], P.PRIV_AG, per)[..., 3 * P.PRIV_T.index(1.0) + 2]   # valid flag at +1 s
 q0 = pr[:, 9:9 + len(P.Q_KEYS)]
 assert ((q0 >= 0) & (q0 <= 1)).all()
 print("privileged critic ok:", P.PRIV_DIM, "privileged dims,", round(float(ag1.sum(1).mean()), 1), "agents with a 1 s future on average")

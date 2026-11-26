@@ -46,6 +46,10 @@ reports/training/REWARD_AND_SCORE.md):
      overspeed   clamp(1 - (v - v_limit) / 2.23, 0, 1) (center_line.py:605-621)
   overspeed_sustained (ours): - W_OVER x clamp((v - limit - 3 km/h) / 2.23, 0, 1) once over limit + 3 km/h for 3 s
      (short passes above the limit stay cheap).
+  slow (ours, 2026-11-26): - W_SLOW x clamp((v_ref - v) / v_ref, 0, 1), v_ref = SLOW_FRAC x limit, once below v_ref for
+     SLOW_HOLD s, before the goal, unless following a moving vehicle (a queue).
+  pass window (ours): a stopped object or a walker in the corridor within BLOCK_DIST m for BLOCK_WAIT s opens PASS_T s
+     in which cross_lane scores Q_CROSS_PASS (0.9) instead of 0.4: pass a stopped bus through the oncoming lane.
   The safety projection is part of the env but costs nothing in the reward.
 
 Background agents (A.1.2, 2.1.2): per episode 1:1 log replay / reactive (--reactive-frac 0.5): in reactive envs moving
@@ -53,7 +57,7 @@ vehicles drive their own logged path, tracking the log speed and position when f
 1.5 s headway) for the ego or another agent ahead; walkers and static objects replay. Front-vehicle braking (training
 envs): a vehicle present at the start in the 3 m lateral corridor ahead of the ego is a candidate with p 0.03, each
 decision a candidate triggers with p 0.05 and then brakes at -10 m/s^2 along its path until stopped, then returns to
-its provider. Scene-consistent insertion (all envs): an agent absent at the start step is released when it is in the
+its provider, or (ours) with p BRAKE_STAY stays stopped for the episode. Scene-consistent insertion (all envs): an agent absent at the start step is released when it is in the
 log, the ego is within 5 m / 0.35 rad of its logged pose, and the agent overlaps neither the ego nor a visible agent.
 Scene sampling (training): random start step in the first 7 s of the window, at the logged state (no noise); in
 --rest-frac of the reactive envs the ego starts from rest there (ours: "stopped on a clear road -> go").
@@ -61,7 +65,8 @@ Evaluation: logged start, no braking, log replay (and optionally all-reactive).
 
 Projection (the rule-based safety layer, part of the env, so PPO stays on the policy's own action):
 acceleration capped by the stopping distance to the nearest object in the corridor along the route when time to
-collision < 2 s. Curvature is not projected.
+collision < 2 s. Curvature is not projected. Walkers count only on the drivable area or heading for the route, and get
+the 1 m wider corridor only when heading for it (ours: walkers at the road edge held the ego at walking pace).
 """
 import math
 import os
@@ -119,7 +124,8 @@ N_SOLID_RAY = 16                                  # critic: distance to a solid 
 RAW_DIM = 9                                       # the reward's raw inputs: accel, lat accel, jerk, lat jerk, yaw rate,
                                                   # yaw accel, ttc, cross flag, near-curb flag -- see PlantEnv._quality
 # base 9 + q terms + 4 + raw reward inputs 8 + goal (x, y, potential) 3 + solid-marking rays + expert future + route ahead + agents
-PRIV_DIM = 9 + len(Q_KEYS) + 4 + RAW_DIM + 3 + N_SOLID_RAY + 2 * len(PRIV_T) + 2 * len(PRIV_ROUTE) + PRIV_AG * (3 * len(PRIV_T) + 6)
+PRIV_DIM = 9 + len(Q_KEYS) + 4 + RAW_DIM + 3 + N_SOLID_RAY + 2 * len(PRIV_T) + 2 * len(PRIV_ROUTE) + PRIV_AG * (3 * len(PRIV_T) + 6) \
+    + 3                                          # + slow / blocked / pass timers (the slow penalty and pass window)
 CRITIC_OBS_DIM = OBS_DIM + PRIV_DIM
 # Deploy control chain (snu_taxi_actuation -> lower controller pedal map -> CARLA vehicle.snu.zoox), measured
 # 2026-11-25 in CARLA (26 lane-following runs + launch tests, flat road): realized accel follows a first-order lag
@@ -147,11 +153,18 @@ OVERSPEED_TOL = 2.23                 # m/s (5 mph) above the limit -> score 0
 # sustained overspeed (ours): an additive penalty once the ego has been over limit + OVER_MARGIN for OVER_HOLD s, so a
 # short pass above the limit stays cheap; up to W_OVER per decision (the quality term pays at most 1/75 = 0.013)
 OVER_MARGIN, OVER_HOLD, W_OVER = 3 / 3.6, 3.0, 0.02
+# keep moving / pass stopped obstacles (ours, user 2026-11-26). Slow: below SLOW_FRAC x limit for SLOW_HOLD s costs up
+# to W_SLOW per decision (before the goal), unless following a moving vehicle (a queue is fine). Pass: a stopped object
+# or a walker in the corridor within BLOCK_DIST m for BLOCK_WAIT s opens PASS_T s in which touching a solid marking
+# scores Q_CROSS_PASS instead of Q_CROSS: a short pass through the oncoming lane, after waiting a little.
+SLOW_FRAC, SLOW_HOLD, W_SLOW = 0.5, 5.0, 0.01
+BLOCK_DIST, BLOCK_V, BLOCK_WAIT, PASS_T, Q_CROSS_PASS = 30.0, 1.0, 3.0, 10.0, 0.9
 COMFORT = dict(a_min=-4.05, a_max=2.4, lat=4.89, jerk=4.13, jerk_mag=8.37, yaw_rate=0.95, yaw_acc=1.93)
 Q_COMFORT, STICKY_COMFORT = 0.5, 0.75
 TTC_HORIZON, TTC_DT, TTC_MIN, STICKY_TTC = 3.0, 0.1, 0.95, 0.5
 # background agents (DriveRL A.1.2, 2.1.2)
-BRAKE_CAND, BRAKE_TRIG, BRAKE_DECEL, BRAKE_LAT = 0.03, 0.05, 10.0, 3.0
+BRAKE_CAND, BRAKE_TRIG, BRAKE_DECEL, BRAKE_LAT = 0.06, 0.05, 10.0, 3.0   # cand 0.03 -> 0.06 (ours, with BRAKE_STAY)
+BRAKE_STAY = 0.5                     # ours: share of those brakes that stay stopped (breakdown, bus at a stop): to pass
 INSERT_DIST, INSERT_YAW = 5.0, 0.35
 INSERT_FAR_MIN, INSERT_FAR_T = 15.0, 3.0  # ours: also insert an agent this far from the ego [m] / [s x closing speed]
 PLANT_CLASS = (1.0, 2.0, 3.0, 3.0)   # minisim type (vehicle, pedestrian, bicycle, static) -> PlanT class
@@ -622,7 +635,8 @@ class PlantEnv(VecEnv):
         self.hist = torch.zeros(n, HIST_DIM, device=dev)     # layout of hist_from_log
         self.over_t = f()                                     # time over limit + OVER_MARGIN [s]
         self.a_real, self.launch_t = f(), f()                 # deploy chain: realized accel, time waiting at rest
-        self.released, self.brk_cand, self.brk_on = nb(A), nb(A), nb(A)
+        self.slow_t, self.block_t, self.pass_t = f(), f(), f()  # slow penalty / blocked / pass window timers [s]
+        self.released, self.brk_cand, self.brk_on, self.brk_stay = nb(A), nb(A), nb(A), nb(A)
         self.idm_s, self.idm_v = torch.zeros(n, A, device=dev), torch.zeros(n, A, device=dev)
         self.tab = _idm_tables(bank) if (reactive_frac > 0 or self.front_brake) else None
         self.rng = torch.Generator(device="cpu").manual_seed(seed + 7)
@@ -665,6 +679,7 @@ class PlantEnv(VecEnv):
         self.over_t[env_idx] = 0.0
         self.a_real[env_idx] = (expert_u(b, sc, t0, self.cfg)[:, 0] * self.cfg.action.accel_scale).clamp(CHAIN["a_min"], CHAIN["a_max"])
         self.launch_t[env_idx] = 0.0
+        self.slow_t[env_idx], self.block_t[env_idx], self.pass_t[env_idx] = 0.0, 0.0, 0.0
         for v_ in self.last_q.values():                       # the critic's q terms: fresh episode
             v_[env_idx] = 1.0
         if hasattr(self, "last_raw"):
@@ -683,6 +698,7 @@ class PlantEnv(VecEnv):
         present = b.agents_valid[sc[:, None], ar, t0[:, None]]              # (k, A)
         self.released[env_idx] = present                                      # the rest waits for insertion
         self.brk_on[env_idx] = False
+        self.brk_stay[env_idx] = False
         self.brk_cand[env_idx] = False
         if self.tab is not None:
             self.idm_s[env_idx] = self.tab["S"][sc[:, None], ar, t0[:, None]]
@@ -758,6 +774,7 @@ class PlantEnv(VecEnv):
         self.idm_s = torch.where(trig & ~self._live_mask(), s_log, self.idm_s)   # replay agents: from the log
         self.idm_v = torch.where(trig, torch.hypot(ag[..., 3], ag[..., 4]), self.idm_v)
         self.brk_on |= trig
+        self.brk_stay |= trig & (torch.rand(trig.shape, generator=self.rng).to(self.device) < BRAKE_STAY)
         self.brk_cand &= ~trig
 
     def _idm_advance(self):
@@ -804,7 +821,8 @@ class PlantEnv(VecEnv):
         spawn = av.logical_not() & b.agents_valid[sc[:, None], ar, t1[:, None]]   # (re)appears in the log
         self.idm_s = torch.where(m & ~spawn, s2, S1)
         self.idm_v = torch.where(m & ~spawn, v2, V1)
-        self.brk_on &= ~spawn & (v2 > 0)                      # stopped -> back to its provider (log or IDM)
+        self.brk_on &= ~spawn & ((v2 > 0) | self.brk_stay)    # stopped -> back to its provider (log or IDM), unless
+        self.brk_stay &= self.brk_on                          # it stays (BRAKE_STAY)
 
     # --- PolicyFlow API
     def reset(self, ids=None):
@@ -874,7 +892,9 @@ class PlantEnv(VecEnv):
         agf = torch.stack(fut + [brk, g(live.float()) * sel] + cur, -1)          # (N, k, 3 len(PRIV_T) + 6)
         if k_ < PRIV_AG:
             agf = torch.cat([agf, torch.zeros(agf.shape[0], PRIV_AG - k_, agf.shape[2], device=dev)], 1)
-        return torch.cat([torch.stack(base + ef, 1), torch.cat(route_ahead, 1), agf.flatten(1)], 1)
+        timers = torch.stack([(self.slow_t / SLOW_HOLD).clamp(max=2.0), (self.block_t / BLOCK_WAIT).clamp(max=2.0),
+                              self.pass_t / PASS_T], 1)
+        return torch.cat([torch.stack(base + ef, 1), torch.cat(route_ahead, 1), agf.flatten(1), timers], 1)
 
     def _obs_dict(self):
         hist = self.hist if hasattr(self, "hist") else hist_from_log(self.bank, self.sc, self.t, self.cfg)  # VecEnv init
@@ -925,6 +945,7 @@ class PlantEnv(VecEnv):
         coll |= fault                                         # an at-fault contact is a collision (v >= stop speed)
         off = self.flag["offroad"] & ~f0["offroad"]
         terminated = coll | off
+        slow_pen = self._pass_state()
         h = collision_penalty(v0.maximum(self.v)) * coll.float() + offroad_penalty(self.v) * off.float()
         soft = self._quality(u_exec, v0, yaw0, fault)
         pay = reach & ~self.goal
@@ -941,7 +962,7 @@ class PlantEnv(VecEnv):
         over = self.v - self.bank.speed_limit[self.sc] - OVER_MARGIN
         self.over_t = torch.where(over > 0, self.over_t + DECISION * self.cfg.dt, torch.zeros_like(over))
         pen = W_OVER * (over / OVERSPEED_TOL).clamp(0.0, 1.0) * (self.over_t >= OVER_HOLD).float()
-        r = torch.where(terminated, h, W_GOAL * pay.float() + soft + shaping - pen)   # hard step: h only
+        r = torch.where(terminated, h, W_GOAL * pay.float() + soft + shaping - pen - slow_pen)   # hard step: h only
         self.ret += r
         done |= terminated
         timeout = done & ~terminated
@@ -958,6 +979,22 @@ class PlantEnv(VecEnv):
             self._place(idx, self._sample(int(idx.numel())))
         return self._obs_dict(), r, terminated, info
 
+    def _pass_state(self):
+        """Update the slow / blocked / pass timers after a decision; returns the slow penalty (see SLOW_FRAC)."""
+        (gap, _), _, (k, vlead) = corridor(self)
+        near = gap < BLOCK_DIST
+        typ = self.bank.agents_type[self.sc].gather(1, k[:, None])[:, 0]
+        follow = near & (typ == 0) & (vlead > BLOCK_V)                     # a moving vehicle ahead: a queue
+        blocked = near & ((vlead.abs() <= BLOCK_V) | (typ == 1))           # stopped object, or a walker in our path
+        dt = DECISION * self.cfg.dt
+        self.block_t = torch.where(blocked, self.block_t + dt, torch.zeros_like(self.block_t))
+        self.pass_t = torch.where(self.block_t >= BLOCK_WAIT, torch.full_like(self.pass_t, PASS_T),
+                                  (self.pass_t - dt).clamp(min=0.0))
+        v_ref = SLOW_FRAC * self.bank.speed_limit[self.sc]
+        slow = (self.v < v_ref) & ~follow & ~self.goal
+        self.slow_t = torch.where(slow, self.slow_t + dt, torch.zeros_like(self.slow_t))
+        return W_SLOW * ((v_ref - self.v) / v_ref).clamp(0.0, 1.0) * (self.slow_t >= SLOW_HOLD).float()
+
     def _quality(self, u, v0, yaw0, fault):
         """(1/H) prod_k q_k over the decision just executed; per-term scores kept in self.last_q."""
         b, sc, v = self.bank, self.sc, self.v
@@ -966,7 +1003,8 @@ class PlantEnv(VecEnv):
         # cross-lane (off_road.py:218): the ego box touches a solid lane marking (raster bit 2), 0.35 m grid
         bx, by = box_points(self.x, self.y, self.yaw, el - 2 * CROSS_SHRINK, ew - 2 * CROSS_SHRINK, 15, 7, edge_only=False)
         cross = drivable_at(b, sc, bx, by, bit=2).any(-1)
-        q["cross_lane"] = torch.where(cross, torch.full_like(v, Q_CROSS), torch.ones_like(v))
+        q_cross = torch.where(self.pass_t > 0, torch.full_like(v, Q_CROSS_PASS), torch.full_like(v, Q_CROSS))  # ours: pass
+        q["cross_lane"] = torch.where(cross, q_cross, torch.ones_like(v))
         d = self.lat.abs()                                    # centre_line.py:290-308, 1 while crossing a lane
         q_c = 1.0 - (1.0 - CENTER_MIN) * (d / (d + D_LANE - ew / 2).clamp(min=1e-3)).clamp(0.0, 1.0)
         q["centerline"] = torch.where(cross, torch.ones_like(v), q_c)
@@ -1013,22 +1051,30 @@ def corridor(env, ahead=60):
     el, ew = b.ego_size[sc, 0][:, None], b.ego_size[sc, 1][:, None]
     al, aw = b.agents_size[sc, :, 0], b.agents_size[sc, :, 1]
     ped = b.agents_type[sc] == 1
-    half = (ew + aw) / 2 + 0.3 + 1.0 * ped.float()                 # walkers may step in: wider corridor
     gap = j.float() - (el + al) / 2
     # oncoming traffic (moving against the route) is not something to stop for: the corridor clips it in curves
     # lateral test relative to the EGO's lateral offset, not the route centre: while overtaking (ego in the next lane)
     # a car parked on the route must not count as "ahead", or the projection brakes the pass
     px0, py0 = px.gather(1, j), py.gather(1, j)
     side = (tx * (ag[..., 1] - py0) - ty * (ag[..., 0] - px0)) / torch.hypot(tx, ty).clamp(min=1e-6)   # + = left
+    # walkers: only on the drivable area or heading for the route (> 0.3 m/s) (ours: the corridor, 1 m wider for every
+    # walker, held the ego at walking pace behind walkers going its way at the road edge, 2.1 m off its centre)
+    vlat = (-ty * ag[..., 3] + tx * ag[..., 4]) / torch.hypot(tx, ty).clamp(min=1e-6)        # + = to the left
+    toward = ped & (side * vlat < 0) & (vlat.abs() > 0.3)
+    ped_in = drivable_at(b, sc, ag[..., 0], ag[..., 1]) | toward
+    # a walker heading for the route may step in: 1 m wider corridor; one walking along the road edge (SNU walkers
+    # use the edge line) only counts when it overlaps the ego's path
+    half = (ew + aw) / 2 + 0.3 + 1.0 * toward.float()
     inside = ok & ((side - env.lat[:, None]).abs() < half) & (dmin.sqrt() < half + 6.0) & (j > 0) & (j < ahead) \
-        & (vlong > -1.0)
+        & (vlong > -1.0) & (~ped | ped_in)
     gap = torch.where(inside, gap, torch.full_like(gap, 1e3))
     k = gap.argmin(1, keepdim=True)
     g = gap.gather(1, k)[:, 0]
-    closing = (env.v - vlong.gather(1, k)[:, 0]) * (g < 1e3).float()
+    vlead = vlong.gather(1, k)[:, 0]
+    closing = (env.v - vlead) * (g < 1e3).float()
     wd = torch.where(ok & ped, torch.hypot(ag[..., 0] - env.x[:, None], ag[..., 1] - env.y[:, None]) - (el + al) / 2,
                      torch.full_like(gap, 1e3)).min(1).values
-    return (g, closing), wd
+    return (g, closing), wd, (k[:, 0], vlead)
 
 
 def project_action(env, u, ttc_max=2.0, margin=1.0):   # binds on 0.3 % of logged expert decisions
@@ -1037,7 +1083,7 @@ def project_action(env, u, ttc_max=2.0, margin=1.0):   # binds on 0.3 % of logge
     (a drivable-arc check swerved into other cars; off-road is penalised and ends the episode instead)."""
     acfg = env.cfg.action
     a = u[:, 0] * acfg.accel_scale
-    (gap, closing), _ = corridor(env)
+    (gap, closing), _, _ = corridor(env)
     need = (closing > 0.1) & (gap / closing.clamp(min=0.1) < ttc_max)
     a_cap = -closing ** 2 / (2 * (gap - margin).clamp(min=0.3))
     a = torch.where(need, a.minimum(a_cap.clamp(min=-acfg.accel_scale)), a)
@@ -1064,7 +1110,9 @@ def unexplained_stop(obs, u, a_go=0.3, ahead=20.0, half=3.0, accel_scale=8.0):
     with a clear road -> stay" (the CARLA bus-stop timeouts)."""
     ego, _, _, objs, _, _ = split_obs(obs)
     ox, oy = objs[..., 1], objs[..., 2]
-    blocked = ((objs[..., 0] > 0) & (ox > 0) & (ox < ahead) & (oy.abs() < half)).any(1)
+    ped = objs[..., 0] == PLANT_CLASS[1]                   # a walker blocks only inside the lane (ours: one on the
+    half_ = torch.where(ped, torch.full_like(oy, D_LANE), torch.full_like(oy, half))   # sidewalk at 2 m is no reason)
+    blocked = ((objs[..., 0] > 0) & (ox > 0) & (ox < ahead) & (oy.abs() < half_)).any(1)
     return (ego[:, 0] < STOP_V) & (u[:, 0] * accel_scale < a_go) & ~blocked
 
 
