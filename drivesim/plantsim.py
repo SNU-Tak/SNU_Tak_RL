@@ -477,6 +477,8 @@ class Critic(nn.Module):
         key = obs[:, CRITIC_DIM:OBS_DIM]                   # the BEV key (scenario index, pose) is not a feature
         with torch.no_grad():                              # ponytail: the actor renders + encodes the same image;
             f = self.bev(self.bev_colors[BEV_SOURCE(key).long()].permute(0, 3, 1, 2))   # share it if time matters
+            f = nn.functional.layer_norm(f, f.shape[-1:])                # raw ResNet output is ~1e6 (the actor's transformer
+                                                               # LayerNorms its token; an MLP critic diverged on it)
         return self.net(torch.cat([obs[:, :CRITIC_DIM] / self.scale, self.bev_proj(f), obs[:, OBS_DIM:]], 1))
 
 
