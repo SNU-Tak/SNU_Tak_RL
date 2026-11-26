@@ -57,7 +57,7 @@ vehicles drive their own logged path, tracking the log speed and position when f
 1.5 s headway) for the ego or another agent ahead; walkers and static objects replay. Front-vehicle braking (training
 envs): a vehicle present at the start in the 3 m lateral corridor ahead of the ego is a candidate with p 0.03, each
 decision a candidate triggers with p 0.05 and then brakes at -10 m/s^2 along its path until stopped, then returns to
-its provider, or (ours) with p BRAKE_STAY stays stopped for the episode. Scene-consistent insertion (all envs): an agent absent at the start step is released when it is in the
+its provider; ours: with p BRAKE_STAY a candidate instead pulls up at -2.5 m/s^2 and stays stopped for the episode. Scene-consistent insertion (all envs): an agent absent at the start step is released when it is in the
 log, the ego is within 5 m / 0.35 rad of its logged pose, and the agent overlaps neither the ego nor a visible agent.
 Scene sampling (training): random start step in the first 7 s of the window, at the logged state (no noise); in
 --rest-frac of the reactive envs the ego starts from rest there (ours: "stopped on a clear road -> go").
@@ -164,7 +164,10 @@ Q_COMFORT, STICKY_COMFORT = 0.5, 0.75
 TTC_HORIZON, TTC_DT, TTC_MIN, STICKY_TTC = 3.0, 0.1, 0.95, 0.5
 # background agents (DriveRL A.1.2, 2.1.2)
 BRAKE_CAND, BRAKE_TRIG, BRAKE_DECEL, BRAKE_LAT = 0.06, 0.05, 10.0, 3.0   # cand 0.03 -> 0.06 (ours, with BRAKE_STAY)
-BRAKE_STAY = 0.5                     # ours: share of those brakes that stay stopped (breakdown, bus at a stop): to pass
+# ours: a share BRAKE_STAY of the triggered candidates does not emergency-brake but pulls up gently (STAY_DECEL) and stays
+# stopped (a bus at a stop, a breakdown): something to pass. The -10 m/s^2 brakes keep their old rate (0.06 x 0.5),
+# so the policy is not taught more caution (user)
+BRAKE_STAY, STAY_DECEL = 0.5, 2.5
 INSERT_DIST, INSERT_YAW = 5.0, 0.35
 INSERT_FAR_MIN, INSERT_FAR_T = 15.0, 3.0  # ours: also insert an agent this far from the ego [m] / [s x closing speed]
 PLANT_CLASS = (1.0, 2.0, 3.0, 3.0)   # minisim type (vehicle, pedestrian, bicycle, static) -> PlanT class
@@ -814,7 +817,8 @@ class PlantEnv(VecEnv):
                             torch.full_like(g, 1e3))
         a_trk = (P["kp"] * (S1 - self.idm_s) + P["kv"] * (V1 - v)).clamp(-6.0, P["a_max"])
         a = torch.minimum(a_trk, a_int).clamp(-8.0, 3.0)
-        a = torch.where(self.brk_on, torch.full_like(a, -BRAKE_DECEL), a)       # A.1.2: -10 m/s^2 until stopped
+        a = torch.where(self.brk_on, torch.where(self.brk_stay, torch.full_like(a, -STAY_DECEL),
+                                                 torch.full_like(a, -BRAKE_DECEL)), a)   # A.1.2: -10 m/s^2 until stopped
         v2 = (v + a * self.cfg.dt).clamp(0.0, 30.0)
         s2 = (self.idm_s + 0.5 * (v + v2) * self.cfg.dt).minimum(tab["S"][sc][..., -1])
         m = self._live_mask()
