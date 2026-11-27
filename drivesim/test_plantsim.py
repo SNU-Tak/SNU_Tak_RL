@@ -166,6 +166,18 @@ for _ in range(60):                                     # 12 s holding the brake
     r_slow += r[late].tolist()
 assert env.brk_stay.any() and (env.idm_v[env.brk_stay & env.brk_on] < 1e-3).all(), "stay-stopped brakes moved"
 assert r_slow and max(r_slow) <= 1.0 / env.H - 0.99 * P.W_SLOW + 1e-6, max(r_slow, default=None)
+# restart: a stopped ego behind a vehicle standing > RESTART_GAP away (or leaving) is penalised after RESTART_HOLD
+env.restart_t[:] = 0.0
+keep = alive.clone()
+for _ in range(6):                                      # 1.2 s > RESTART_HOLD
+    _, r, _, info = env.step(brake)
+    if "episodes" in info:
+        keep[info["episodes"]["env_index"]] = False
+    (gap_, _), _, (k_, vl_) = P.corridor(env)
+    typ_ = bank.agents_type[env.sc].gather(1, k_[:, None])[:, 0]
+    keep &= (env.v < 0.3) & (gap_ < P.BLOCK_DIST) & (typ_ == 0) & ((vl_ > P.RESTART_V) | (gap_ > P.RESTART_GAP)) & ~env.goal
+assert keep.any(), "no stuck-behind-a-queue env in the test windows"
+assert (env.restart_t[keep] >= P.RESTART_HOLD - 1e-6).all() and (r[keep] <= 1.0 / env.H - 0.99 * P.W_RESTART + 1e-6).all()
 (gap, _), _, (k, vlead) = P.corridor(env)
 ag, av = env.agent_state()
 ped_lead = (gap < 1e3) & (bank.agents_type[env.sc].gather(1, k[:, None])[:, 0] == 1)
@@ -176,7 +188,8 @@ assert (~ped_lead | on_road | (spd > 0.3)).all(), "a still walker off the road c
 (gcore, _), _, _ = P.corridor(env, core=True)
 assert (gcore >= gap).all(), "the projection's core corridor must be a subset of the body corridor"
 P.BRAKE_TRIG, P.BRAKE_STAY = trig0, stay0
-print(f"pass / slow ok: pass window opened in {int(opened.sum())} envs, {len(r_slow)} slow-penalised decisions")
+print(f"pass / slow / restart ok: pass window opened in {int(opened.sum())} envs, {len(r_slow)} slow-penalised decisions, "
+      f"{int(keep.sum())} envs restart-penalised")
 
 # --- starts from rest (reactive envs only)
 env = P.PlantEnv(bank, cfg, num_envs=S, randomize=True, reactive_frac=1.0, rest_frac=1.0)

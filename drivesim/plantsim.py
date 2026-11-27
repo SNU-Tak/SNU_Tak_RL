@@ -50,7 +50,12 @@ reports/training/REWARD_AND_SCORE.md):
      SLOW_HOLD s, before the goal, unless following a moving vehicle (a queue).
   pass window (ours): a stopped object or a walker in the corridor within BLOCK_DIST m for BLOCK_WAIT s opens PASS_T s
      in which cross_lane scores Q_CROSS_PASS (0.9) instead of 0.4: pass a stopped bus through the oncoming lane.
-  The safety projection is part of the env but costs nothing in the reward.
+  restart (ours, 2026-11-27): - W_RESTART once stopped for RESTART_HOLD s with a vehicle ahead (within BLOCK_DIST)
+     that moves away (> RESTART_V) or stands farther than RESTART_GAP: close up / follow the queue.
+  avoid (ours, 2026-11-27): a vehicle within AVOID_DIST in the body corridor but outside the projection's core band
+     scores centerline 1 (steering around it costs nothing).
+  The safety projection (vehicles reaching the ego's centre +-CORE_HALF; walkers on the road or heading to it, body
+  + 0.3 m) is part of the env but costs nothing in the reward.
 
 Background agents (A.1.2, 2.1.2): per episode 1:1 log replay / reactive (--reactive-frac 0.5): in reactive envs moving
 vehicles drive their own logged path, tracking the log speed and position when free and IDM-braking (1 m min gap,
@@ -125,7 +130,7 @@ RAW_DIM = 9                                       # the reward's raw inputs: acc
                                                   # yaw accel, ttc, cross flag, near-curb flag -- see PlantEnv._quality
 # base 9 + q terms + 4 + raw reward inputs 8 + goal (x, y, potential) 3 + solid-marking rays + expert future + route ahead + agents
 PRIV_DIM = 9 + len(Q_KEYS) + 4 + RAW_DIM + 3 + N_SOLID_RAY + 2 * len(PRIV_T) + 2 * len(PRIV_ROUTE) + PRIV_AG * (3 * len(PRIV_T) + 6) \
-    + 3                                          # + slow / blocked / pass timers (the slow penalty and pass window)
+    + 4                                          # + slow / blocked / pass / restart timers (penalties, pass window)
 CRITIC_OBS_DIM = OBS_DIM + PRIV_DIM
 # Deploy control chain (snu_taxi_actuation -> lower controller pedal map -> CARLA vehicle.snu.zoox), measured
 # 2026-11-25 in CARLA (26 lane-following runs + launch tests, flat road): realized accel follows a first-order lag
@@ -166,6 +171,10 @@ CORR_MARGIN_VEH, CORR_MARGIN_PED = 0.0, 0.3
 # only clips the ego's side is the policy's to steer around); AVOID_DIST: a vehicle in the body corridor but not the
 # core within this distance releases the centreline term, so moving sideways to clear it costs nothing
 CORE_HALF, AVOID_DIST = 0.5, 20.0
+# restart (user 2026-11-27, window 232: the ego sat 15 s behind a car that pulled away / stood 17 m ahead): stopped with
+# a vehicle ahead within BLOCK_DIST that moves away (> RESTART_V) or stands farther than RESTART_GAP (queue not closed
+# up), no walker in the way -> after RESTART_HOLD s, W_RESTART per decision (the slow penalty skips queues: "follow")
+RESTART_V, RESTART_GAP, RESTART_HOLD, W_RESTART = 0.5, 8.0, 1.0, 0.01
 COMFORT = dict(a_min=-4.05, a_max=2.4, lat=4.89, jerk=4.13, jerk_mag=8.37, yaw_rate=0.95, yaw_acc=1.93)
 Q_COMFORT, STICKY_COMFORT = 0.5, 0.75
 TTC_HORIZON, TTC_DT, TTC_MIN, STICKY_TTC = 3.0, 0.1, 0.95, 0.5
@@ -646,6 +655,7 @@ class PlantEnv(VecEnv):
         self.over_t = f()                                     # time over limit + OVER_MARGIN [s]
         self.a_real, self.launch_t = f(), f()                 # deploy chain: realized accel, time waiting at rest
         self.slow_t, self.block_t, self.pass_t = f(), f(), f()  # slow penalty / blocked / pass window timers [s]
+        self.restart_t = f()                                  # stopped while the queue ahead moves / is far [s]
         self.avoid = torch.zeros(n, dtype=torch.bool, device=dev)   # set by _pass_state each decision
         self.released, self.brk_cand, self.brk_on, self.brk_stay = nb(A), nb(A), nb(A), nb(A)
         self.idm_s, self.idm_v = torch.zeros(n, A, device=dev), torch.zeros(n, A, device=dev)
@@ -691,6 +701,7 @@ class PlantEnv(VecEnv):
         self.a_real[env_idx] = (expert_u(b, sc, t0, self.cfg)[:, 0] * self.cfg.action.accel_scale).clamp(CHAIN["a_min"], CHAIN["a_max"])
         self.launch_t[env_idx] = 0.0
         self.slow_t[env_idx], self.block_t[env_idx], self.pass_t[env_idx] = 0.0, 0.0, 0.0
+        self.restart_t[env_idx] = 0.0
         for v_ in self.last_q.values():                       # the critic's q terms: fresh episode
             v_[env_idx] = 1.0
         if hasattr(self, "last_raw"):
@@ -905,7 +916,7 @@ class PlantEnv(VecEnv):
         if k_ < PRIV_AG:
             agf = torch.cat([agf, torch.zeros(agf.shape[0], PRIV_AG - k_, agf.shape[2], device=dev)], 1)
         timers = torch.stack([(self.slow_t / SLOW_HOLD).clamp(max=2.0), (self.block_t / BLOCK_WAIT).clamp(max=2.0),
-                              self.pass_t / PASS_T], 1)
+                              self.pass_t / PASS_T, (self.restart_t / RESTART_HOLD).clamp(max=2.0)], 1)
         return torch.cat([torch.stack(base + ef, 1), torch.cat(route_ahead, 1), agf.flatten(1), timers], 1)
 
     def _obs_dict(self):
@@ -1007,7 +1018,10 @@ class PlantEnv(VecEnv):
         v_ref = SLOW_FRAC * self.bank.speed_limit[self.sc]
         slow = (self.v < v_ref) & ~follow & ~self.goal
         self.slow_t = torch.where(slow, self.slow_t + dt, torch.zeros_like(self.slow_t))
-        return W_SLOW * ((v_ref - self.v) / v_ref).clamp(0.0, 1.0) * (self.slow_t >= SLOW_HOLD).float()
+        stuck = (self.v < 0.3) & near & (typ == 0) & ((vlead > RESTART_V) | (gap > RESTART_GAP)) & ~self.goal
+        self.restart_t = torch.where(stuck, self.restart_t + dt, torch.zeros_like(self.restart_t))
+        return W_SLOW * ((v_ref - self.v) / v_ref).clamp(0.0, 1.0) * (self.slow_t >= SLOW_HOLD).float() \
+            + W_RESTART * (self.restart_t >= RESTART_HOLD).float()
 
     def _quality(self, u, v0, yaw0, fault):
         """(1/H) prod_k q_k over the decision just executed; per-term scores kept in self.last_q."""
@@ -1076,9 +1090,8 @@ def corridor(env, ahead=60, core=False):
     vlat = (-ty * ag[..., 3] + tx * ag[..., 4]) / torch.hypot(tx, ty).clamp(min=1e-6)        # + = to the left
     toward = ped & (side * vlat < 0) & (vlat.abs() > 0.3)
     ped_in = drivable_at(b, sc, ag[..., 0], ag[..., 1]) | toward
-    # a walker heading for the route may step in: 1 m wider corridor; one walking along the road edge (SNU walkers
-    # use the edge line) only counts when it overlaps the ego's path
-    half = (ew + aw) / 2 + torch.where(ped, CORR_MARGIN_PED, CORR_MARGIN_VEH) + 1.0 * toward.float()
+    # a walker walking along the road edge (SNU walkers use the edge line) only counts when it overlaps the ego's path
+    half = (ew + aw) / 2 + torch.where(ped, CORR_MARGIN_PED, CORR_MARGIN_VEH)   # walkers: no extra 1 m (user 11-27)
     if core:                                    # vehicles: must reach the ego's central band (walkers unchanged)
         half = torch.where(ped, half, aw / 2 + CORE_HALF)
     inside = ok & ((side - env.lat[:, None]).abs() < half) & (dmin.sqrt() < half + 6.0) & (j > 0) & (j < ahead) \
