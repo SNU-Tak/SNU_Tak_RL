@@ -159,6 +159,9 @@ OVER_MARGIN, OVER_HOLD, W_OVER = 3 / 3.6, 3.0, 0.02
 # scores Q_CROSS_PASS instead of Q_CROSS: a short pass through the oncoming lane, after waiting a little.
 SLOW_FRAC, SLOW_HOLD, W_SLOW = 0.5, 5.0, 0.01
 BLOCK_DIST, BLOCK_V, BLOCK_WAIT, PASS_T, Q_CROSS_PASS = 30.0, 1.0, 3.0, 10.0, 0.9
+# corridor lateral margin beyond body overlap (user 2026-11-27: a bus 2.84 m off the route, 0.29 m clear of the ego's
+# body, counted as "ahead" with the old 0.3 m margin; vehicles now count only on real overlap, walkers keep 0.3 m)
+CORR_MARGIN_VEH, CORR_MARGIN_PED = 0.0, 0.3
 COMFORT = dict(a_min=-4.05, a_max=2.4, lat=4.89, jerk=4.13, jerk_mag=8.37, yaw_rate=0.95, yaw_acc=1.93)
 Q_COMFORT, STICKY_COMFORT = 0.5, 0.75
 TTC_HORIZON, TTC_DT, TTC_MIN, STICKY_TTC = 3.0, 0.1, 0.95, 0.5
@@ -1068,7 +1071,7 @@ def corridor(env, ahead=60):
     ped_in = drivable_at(b, sc, ag[..., 0], ag[..., 1]) | toward
     # a walker heading for the route may step in: 1 m wider corridor; one walking along the road edge (SNU walkers
     # use the edge line) only counts when it overlaps the ego's path
-    half = (ew + aw) / 2 + 0.3 + 1.0 * toward.float()
+    half = (ew + aw) / 2 + torch.where(ped, CORR_MARGIN_PED, CORR_MARGIN_VEH) + 1.0 * toward.float()
     inside = ok & ((side - env.lat[:, None]).abs() < half) & (dmin.sqrt() < half + 6.0) & (j > 0) & (j < ahead) \
         & (vlong > -1.0) & (~ped | ped_in)
     gap = torch.where(inside, gap, torch.full_like(gap, 1e3))

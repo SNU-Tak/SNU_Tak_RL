@@ -21,6 +21,11 @@ def setup_korean_font():
             font_manager.fontManager.addfont(str(bundled))
             _FONT_NAME = font_manager.FontProperties(fname=str(bundled)).get_name()
         else:
+            # system fonts installed after matplotlib built its cache are not in ttflist: register them directly
+            for f in ("/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
+                      "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"):
+                if Path(f).is_file():
+                    font_manager.fontManager.addfont(f)
             available = {font.name for font in font_manager.fontManager.ttflist}
             candidates = ("Noto Sans CJK KR", "Noto Sans KR", "NanumGothic",
                           "Malgun Gothic", "AppleGothic")
