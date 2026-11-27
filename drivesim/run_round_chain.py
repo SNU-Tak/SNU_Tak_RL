@@ -124,7 +124,14 @@ def compare(run, prev=None):
 
 
 if __name__ == "__main__":
-    rl_round("sim_v5", bc=False)          # already running: only waits / extends
+    if len(sys.argv) > 1:                 # one round: run_round_chain.py <run> [prev]  -> runs/<run>/ROUND_DONE
+        run, prev = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else None)
+        rl_round(run, bc=True)
+        compare(run, prev=prev)
+        open(os.path.join(RUNS, run, "ROUND_DONE"), "w").write(time.strftime("%F %T\n"))
+        log(f"ROUND {run} DONE")
+        sys.exit()
+    rl_round("sim_v5", bc=False)          # 2026-11-26 chain (done)
     compare("sim_v5")
     rl_round("sim_v6", bc=True)
     compare("sim_v6", prev="sim_v5")
