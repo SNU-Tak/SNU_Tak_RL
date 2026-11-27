@@ -173,6 +173,8 @@ lx, ly = ag[..., 0].gather(1, k[:, None])[:, 0], ag[..., 1].gather(1, k[:, None]
 on_road = P.drivable_at(bank, env.sc, lx[:, None], ly[:, None])[:, 0]
 spd = torch.hypot(ag[..., 3], ag[..., 4]).gather(1, k[:, None])[:, 0]
 assert (~ped_lead | on_road | (spd > 0.3)).all(), "a still walker off the road counted as in the way"
+(gcore, _), _, _ = P.corridor(env, core=True)
+assert (gcore >= gap).all(), "the projection's core corridor must be a subset of the body corridor"
 P.BRAKE_TRIG, P.BRAKE_STAY = trig0, stay0
 print(f"pass / slow ok: pass window opened in {int(opened.sum())} envs, {len(r_slow)} slow-penalised decisions")
 

@@ -162,6 +162,10 @@ BLOCK_DIST, BLOCK_V, BLOCK_WAIT, PASS_T, Q_CROSS_PASS = 30.0, 1.0, 3.0, 10.0, 0.
 # corridor lateral margin beyond body overlap (user 2026-11-27: a bus 2.84 m off the route, 0.29 m clear of the ego's
 # body, counted as "ahead" with the old 0.3 m margin; vehicles now count only on real overlap, walkers keep 0.3 m)
 CORR_MARGIN_VEH, CORR_MARGIN_PED = 0.0, 0.3
+# safety projection (user 2026-11-27): brakes only for vehicles reaching the ego's central CORE_HALF band (a car that
+# only clips the ego's side is the policy's to steer around); AVOID_DIST: a vehicle in the body corridor but not the
+# core within this distance releases the centreline term, so moving sideways to clear it costs nothing
+CORE_HALF, AVOID_DIST = 0.5, 20.0
 COMFORT = dict(a_min=-4.05, a_max=2.4, lat=4.89, jerk=4.13, jerk_mag=8.37, yaw_rate=0.95, yaw_acc=1.93)
 Q_COMFORT, STICKY_COMFORT = 0.5, 0.75
 TTC_HORIZON, TTC_DT, TTC_MIN, STICKY_TTC = 3.0, 0.1, 0.95, 0.5
@@ -642,6 +646,7 @@ class PlantEnv(VecEnv):
         self.over_t = f()                                     # time over limit + OVER_MARGIN [s]
         self.a_real, self.launch_t = f(), f()                 # deploy chain: realized accel, time waiting at rest
         self.slow_t, self.block_t, self.pass_t = f(), f(), f()  # slow penalty / blocked / pass window timers [s]
+        self.avoid = torch.zeros(n, dtype=torch.bool, device=dev)   # set by _pass_state each decision
         self.released, self.brk_cand, self.brk_on, self.brk_stay = nb(A), nb(A), nb(A), nb(A)
         self.idm_s, self.idm_v = torch.zeros(n, A, device=dev), torch.zeros(n, A, device=dev)
         self.tab = _idm_tables(bank) if (reactive_frac > 0 or self.front_brake) else None
@@ -989,6 +994,8 @@ class PlantEnv(VecEnv):
     def _pass_state(self):
         """Update the slow / blocked / pass timers after a decision; returns the slow penalty (see SLOW_FRAC)."""
         (gap, _), _, (k, vlead) = corridor(self)
+        (gcore, _), _, _ = corridor(self, core=True)
+        self.avoid = (gap < AVOID_DIST) & (gcore > gap + 0.5)          # nearest object clips only our side
         near = gap < BLOCK_DIST
         typ = self.bank.agents_type[self.sc].gather(1, k[:, None])[:, 0]
         follow = near & (typ == 0) & (vlead > BLOCK_V)                     # a moving vehicle ahead: a queue
@@ -1014,7 +1021,7 @@ class PlantEnv(VecEnv):
         q["cross_lane"] = torch.where(cross, q_cross, torch.ones_like(v))
         d = self.lat.abs()                                    # centre_line.py:290-308, 1 while crossing a lane
         q_c = 1.0 - (1.0 - CENTER_MIN) * (d / (d + D_LANE - ew / 2).clamp(min=1e-3)).clamp(0.0, 1.0)
-        q["centerline"] = torch.where(cross, torch.ones_like(v), q_c)
+        q["centerline"] = torch.where(cross | self.avoid, torch.ones_like(v), q_c)
         # curb (center_line.py:269-287): the box grown by 0.7 m has a perimeter point off the drivable area
         bx, by = box_points(self.x, self.y, self.yaw, el + 2 * CURB_MARGIN, ew + 2 * CURB_MARGIN, 9, 5, edge_only=True)
         near_curb = ~drivable_at(b, sc, bx, by).all(-1)
@@ -1043,7 +1050,7 @@ class PlantEnv(VecEnv):
         return torch.stack(list(q.values())).prod(0) / self.H
 
 
-def corridor(env, ahead=60):
+def corridor(env, ahead=60, core=False):
     """Nearest object in the ego's corridor ALONG THE ROUTE (a straight corridor caught oncoming traffic in
     curves and braked for it): (gap [m], closing speed [m/s]), and the nearest pedestrian's surface distance [m]."""
     b, sc = env.bank, env.sc
@@ -1072,6 +1079,8 @@ def corridor(env, ahead=60):
     # a walker heading for the route may step in: 1 m wider corridor; one walking along the road edge (SNU walkers
     # use the edge line) only counts when it overlaps the ego's path
     half = (ew + aw) / 2 + torch.where(ped, CORR_MARGIN_PED, CORR_MARGIN_VEH) + 1.0 * toward.float()
+    if core:                                    # vehicles: must reach the ego's central band (walkers unchanged)
+        half = torch.where(ped, half, aw / 2 + CORE_HALF)
     inside = ok & ((side - env.lat[:, None]).abs() < half) & (dmin.sqrt() < half + 6.0) & (j > 0) & (j < ahead) \
         & (vlong > -1.0) & (~ped | ped_in)
     gap = torch.where(inside, gap, torch.full_like(gap, 1e3))
@@ -1090,7 +1099,7 @@ def project_action(env, u, ttc_max=2.0, margin=1.0):   # binds on 0.3 % of logge
     (a drivable-arc check swerved into other cars; off-road is penalised and ends the episode instead)."""
     acfg = env.cfg.action
     a = u[:, 0] * acfg.accel_scale
-    (gap, closing), _, _ = corridor(env)
+    (gap, closing), _, _ = corridor(env, core=True)
     need = (closing > 0.1) & (gap / closing.clamp(min=0.1) < ttc_max)
     a_cap = -closing ** 2 / (2 * (gap - margin).clamp(min=0.3))
     a = torch.where(need, a.minimum(a_cap.clamp(min=-acfg.accel_scale)), a)
