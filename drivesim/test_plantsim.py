@@ -294,7 +294,7 @@ if snu:
     assert not hit.any()
     env = P.PlantEnv(sb, cfg, num_envs=sb.S)
     env.reset()
-    env.v[:] = P.V_MAX_FACTOR * sb.speed_limit[env.sc] + 0.05
+    env.v[:] = P.v_top(sb, env.sc) + 0.05
     v_before = env.v.clone()
     env.step(torch.tensor([[1.0, 0.0]]).repeat(sb.S, 1))
     assert (env.v <= v_before + 1e-4).all(), (env.v - v_before)

@@ -116,6 +116,7 @@ def use_ego_size(bank, size=EGO_SIZE):
         snu = torch.tensor([is_snu(t) for t in bank.tokens], dtype=torch.bool, device=lim.device)
         bank.cruise = torch.where(snu, lim.clamp(max=CRUISE_V), lim)
         bank.speed_limit = torch.where(snu, lim, lim + CRUISE_MARGIN)
+        bank.v_top = torch.where(snu, torch.full_like(lim, SPEED_CAP), V_MAX_FACTOR * lim)
     return bank
 
 
@@ -166,7 +167,9 @@ CRITIC_OBS_DIM = OBS_DIM + PRIV_DIM
 # grades errs +-0.2 m/s per decision (grade feedforward fades below 2 m/s; sim is flat).
 CHAIN = dict(a_min=-11.0, a_max=3.2, tau=0.07, launch_dead=0.25, hold_v=0.05, k_gain_slow=0.965, k_slow_v=6.0,
              hard_brake=-5.0, tau_hard=0.15, tau_k=0.05)
-V_MAX_FACTOR = 1.2                   # deploy: actuation v_max = speed limit x 1.2 (launch, planner:=rl)
+V_MAX_FACTOR = 1.2                   # launch, planner:=rl without speed_cap_mps: v_max = speed limit x 1.2 (PlanT windows)
+SPEED_CAP = 11.11                    # snu_taxi_eval speed_cap_mps (40 km/h, every planner; wins over limit x 1.2):
+                                     # actuation cuts accel to <= 0 at or above it (SNU windows)
 STOP_V, STOP_CAP = 0.1, 10.0         # "stopped" below this speed [m/s]; time stopped capped [s]
 BEV_PX, BEV_RES = 128, 0.5           # PlanT's BEV: 128 x 128 px at 0.5 m, ego at the centre, ahead = row 0
 DEST_FAR = 100.0                     # the ego slot's constant (no destination input, see the docstring)
@@ -187,6 +190,11 @@ OVERSPEED_TOL = 2.23                 # m/s (5 mph) above the limit -> score 0
 # input = limit + CRUISE_MARGIN (user). Overspeed is against the input limit, the slow penalty against the cruise
 # (use_ego_size applies this to every loaded bank). The expert sets the pace (the goal is its logged position).
 CRUISE_V, CRUISE_MARGIN = 20.0 / 3.6, 10.0 / 3.6
+
+
+def v_top(bank, sc):
+    """No positive accel at or above this speed (deploy actuation)."""
+    return bank.v_top[sc] if hasattr(bank, "v_top") else V_MAX_FACTOR * bank.speed_limit[sc]
 
 
 def target_speed(bank, sc):
@@ -1004,9 +1012,8 @@ class PlantEnv(VecEnv):
         u = torch.as_tensor(u, dtype=torch.float32, device=dev).clamp(-1.0, 1.0)
         u_exec = project_action(self, u) if self.project else u          # safety layer: not in the reward
         self.interv += ((u_exec - u).abs().sum(1) > 1e-3).float()
-        # deploy actuation (snu_taxi_actuation): speed reference ceiling v_max = limit x V_MAX_FACTOR, no positive
-        # accel at or above it
-        top = self.v >= V_MAX_FACTOR * self.bank.speed_limit[self.sc]
+        # deploy actuation (snu_taxi_actuation): no positive accel at or above v_top (SPEED_CAP / limit x V_MAX_FACTOR)
+        top = self.v >= v_top(self.bank, self.sc)
         u_exec = torch.stack([torch.where(top, u_exec[:, 0].clamp(max=0.0), u_exec[:, 0]), u_exec[:, 1]], 1)
         if self.front_brake:
             self._trigger_brakes()
