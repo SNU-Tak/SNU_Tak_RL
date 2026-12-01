@@ -93,8 +93,12 @@ class DeployChain:
     veh = veh.get("ros__parameters", veh)
     self.df_max = math.radians(veh.get("vehicle_delta_f_max_deg", 30.0))
     self.dr_max = math.radians(veh.get("vehicle_delta_r_max_deg", 30.0))
+    # speed_cap_mps of snu_taxi_eval common_args (11.11 = 40 km/h, every planner); the launch then sets the chain
+    # v_max to cap + 1 (snu_taxi_ad_carla.launch.py). SPEED_CAP_MPS=0: no cap, v_max = vehicle_v_max (8.33)
+    cap = float(os.environ.get("SPEED_CAP_MPS", "11.11"))
     self.act = Actuator(ActuationConfig(wheelbase=veh.get("vehicle_wheelbase", 2.5), delta_max=self.df_max,
-                                        v_max=veh.get("vehicle_v_max", 8.33)))
+                                        v_max=cap + 1.0 if cap > 0 else veh.get("vehicle_v_max", 8.33),
+                                        speed_cap=max(cap, 0.0)))
     self.pm = PedalMap()
 
   def control(self, accel, curvature, stop_request, v, dt, carla_pitch_deg):

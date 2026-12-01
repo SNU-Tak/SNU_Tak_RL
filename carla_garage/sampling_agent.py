@@ -72,8 +72,9 @@ class SamplingAgent(DataAgent):
         if self.chain is not None:
           self.chain.act.cfg.v_max = 1.2 * float(speed_limit)
       loc = self._vehicle.get_location()
-      i = self._waypoint_planner.route_index                        # route window 5 m back .. 150 m ahead: the planner
-      r = np.asarray(self._waypoint_planner.original_route_points[max(0, i - 50):i + 1500], np.float64)[:, :2]
+      i = self._waypoint_planner.route_index                        # route window 60 m back .. 150 m ahead: the planner
+      # 60 m back (eval: the whole route from the spawn): traffic behind must project onto the line (rear / alongside)
+      r = np.asarray(self._waypoint_planner.original_route_points[max(0, i - 600):i + 1500], np.float64)[:, :2]
       self.sp.set_route(np.stack([r[:, 0], -r[:, 1]], 1))           # projects globally; CARLA -> map frame (y flipped)
       self.sp_cmd = self.sp.plan((loc.x, -loc.y, -compass, ego_speed), self._objects(loc), GameTime.get_time())
     c = self.sp_cmd
