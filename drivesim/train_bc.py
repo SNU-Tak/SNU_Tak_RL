@@ -43,7 +43,7 @@ os.makedirs(A.out, exist_ok=True)
 torch.manual_seed(0)
 
 cfg = SimConfig()
-tokens = P.select_tokens(A.data, A.sources, A.limit)
+tokens = [t for t in P.select_tokens(A.data, A.sources, A.limit) if "+" not in t]   # hard scenes: RL only
 t0 = time.time()
 bank = load_subset(A.data, tokens, cfg, device=A.device)
 P.use_ego_size(bank)                               # SNU robotaxi body (4WS, see plantsim.EGO_SIZE)

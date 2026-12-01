@@ -17,7 +17,7 @@ RUNS = os.path.join(HERE, "..", "runs")
 PY = "/home/ym/miniconda3/envs/plant2/bin/python"
 FFMPEG = "/home/ym/miniconda3/envs/isaac_curobo/lib/python3.11/site-packages/imageio_ffmpeg/binaries/ffmpeg-linux-x86_64-v7.0.2"
 V4 = ("../../plant2_v4code/drivesim", "../runs/sim_v4/rl/rl_00500.pt")
-DATA = "../datasets/sim_v5"
+DATA = os.environ.get("ROUND_DATA", "../datasets/sim_v5")   # sim_v8: SNU re-extracted (stuck ends kept, contact shrink 0.3)
 COMMON = ["--data", DATA, "--sources", "plant_snu", "--snu-buses", "0"]
 MIN_IT, PAT, EXT_ITERS = 500, 200, 600
 sys.path.insert(0, HERE)
@@ -45,7 +45,7 @@ def snu_curve(rl_dir):
 def best_ckpt(run):
     """(path, iter, score) of the best SNU-eval checkpoint over rl/ and rl_ext/."""
     out = []
-    for sub in ("rl", "rl_ext"):
+    for sub in ("rl", "rl_ext", "rl_ext2"):
         for it, s in snu_curve(os.path.join(RUNS, run, sub)):
             p = os.path.join(RUNS, run, sub, f"rl_{it:05d}.pt")
             if os.path.exists(p):

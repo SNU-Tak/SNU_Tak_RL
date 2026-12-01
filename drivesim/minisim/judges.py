@@ -19,7 +19,11 @@ from .geometry import box_corners, obb_overlap
 from .obs import drivable_at
 
 FRONT_CONE = math.radians(55.0)     # a contact within this cone of straight ahead is "front bumper"
-TURN_KAPPA = 0.05                   # |curvature| [1/m] (radius <= 20 m) of a turn that has to yield to crossing traffic
+# vehicle-vehicle contacts: both boxes this much shorter and narrower [m] (0.15 per side). CARLA bounding boxes are
+# larger than the meshes that collide (close passes of the 1:1 CARLA runs, no CARLA collision, overlapped by up to
+# ~0.3 m); = extract_carla --contact-shrink. Walkers keep the full boxes (user 2026-11-30).
+VEH_SHRINK = 0.3
+TURN_KAPPA = 0.05                  # |curvature| [1/m] (radius <= 20 m) of a turn that has to yield to crossing traffic
 
 
 def on_drivable(bank, sc, x, y, yaw, length, width, tol=True):
@@ -60,9 +64,10 @@ def collision_judge(bank, sc, x, y, yaw, v, lat, t, cfg, off_road=None, agents=N
 
     el = bank.ego_size[sc, 0][:, None].expand(B, A)
     ew = bank.ego_size[sc, 1][:, None].expand(B, A)
+    sh = (aty != 1).float() * VEH_SHRINK                 # vehicles / static only, per pair
     hit = av & obb_overlap(x[:, None].expand(B, A), y[:, None].expand(B, A), yaw[:, None].expand(B, A),
-                           el, ew,
-                           ag[..., 0], ag[..., 1], ag[..., 2], asz[..., 0], asz[..., 1])
+                           el - sh, ew - sh,
+                           ag[..., 0], ag[..., 1], ag[..., 2], asz[..., 0] - sh, asz[..., 1] - sh)
 
     # where the contact is, in the ego's frame
     c, s = torch.cos(yaw)[:, None], torch.sin(yaw)[:, None]

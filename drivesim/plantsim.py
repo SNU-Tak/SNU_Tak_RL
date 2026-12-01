@@ -6,10 +6,11 @@ chain=True (RL default) each sim step goes through CHAIN, the measured deploy co
 delay), before minisim's kinematic model.
 
 Observation (flat, so PolicyFlow's replay buffer can hold it), all in the ego frame of PlanT (x forward):
-    ego      3      speed [m/s], speed limit [m/s], distance to the destination [m] (capped, see DEST_FAR)
+    ego      3      speed [m/s], speed limit [m/s], DEST_FAR (constant: a slot kept for the deploy layout; the
+                    model ignores it since 2026-12-01, stopping at the destination is the deploy node's rule)
     route    20x2   route points 2.5 m .. 21.5 m ahead, 1 m apart (PlanT's route_original)
     rays     32     distance to the drivable-area edge [m], up to 30 (critic only since the BEV is back)
-    objects  40x7   [PlanT class, x, y, yaw deg, speed km/h, width, length], PlanT's range ellipse, nearest first
+    objects  40x7   [PlanT class, x, y, yaw deg, speed km/h, width, length], PlanT's range ellipse cut at 64 m, nearest first
     history  17     last 5 decisions newest first (start speed [m/s], a / 8, kappa / curv_scale), time stopped [s],
                     known flag (0 = history blanked, BC --hist-drop)
     BEV key  4      scenario index, x, y, yaw: the policy renders PlanT's 128 x 128 BEV (0.5 m, road / sidewalk /
@@ -17,7 +18,7 @@ Observation (flat, so PolicyFlow's replay buffer can hold it), all in the ego fr
                     a deployment node sets BEV_SOURCE to its own renderer. Not a critic feature.
 Token order in the transformer is PlanT's [plan x2, BEV, speed limit, route, objects]: the BEV goes through
 PlanT's pretrained ResNet18 again (it was replaced by the rays up to round 13), ego speed and the history are added
-to the speed-limit token and the destination to the route token through zero-initialised layers, so a loaded
+to the speed-limit token through zero-initialised layers, so a loaded
 checkpoint starts out computing exactly what it was trained to.
 
 Reward, per 0.2 s decision = DriveRL's (arXiv 2609.06055, appendix A.4) + our changes (marked 'ours'; summary in
@@ -62,7 +63,8 @@ vehicles drive their own logged path, tracking the log speed and position when f
 1.5 s headway) for the ego or another agent ahead; walkers and static objects replay. Front-vehicle braking (training
 envs): a vehicle present at the start in the 3 m lateral corridor ahead of the ego is a candidate with p 0.03, each
 decision a candidate triggers with p 0.05 and then brakes at -10 m/s^2 along its path until stopped, then returns to
-its provider; ours: with p BRAKE_STAY a candidate instead pulls up at -2.5 m/s^2 and stays stopped for the episode. Scene-consistent insertion (all envs): an agent absent at the start step is released when it is in the
+its provider; ours: with p BRAKE_STAY a candidate instead pulls up at -2.5 m/s^2 and stays stopped for the episode
+(BRAKE_CRAWL of those keep crawling at 5 km/h instead). Scene-consistent insertion (all envs): an agent absent at the start step is released when it is in the
 log, the ego is within 5 m / 0.35 rad of its logged pose, and the agent overlaps neither the ego nor a visible agent.
 Scene sampling (training): random start step in the first 7 s of the window, at the logged state (no noise); in
 --rest-frac of the reactive envs the ego starts from rest there (ours: "stopped on a clear road -> go").
@@ -106,8 +108,14 @@ EGO_SIZE = (3.63, 1.90)              # SNU robotaxi (CARLA vehicle.snu.zoox): le
 
 
 def use_ego_size(bank, size=EGO_SIZE):
-    """The ego of every scenario becomes the robotaxi (the logs were driven by a ~4.9 m CARLA car; same centre path)."""
+    """The ego of every scenario becomes the robotaxi (the logs were driven by a ~4.9 m CARLA car; same centre path).
+    Also the cruise convention (CRUISE_V): bank.cruise, and PlanT windows' speed-limit input + CRUISE_MARGIN (once)."""
     bank.ego_size[:] = torch.tensor(size, device=bank.ego_size.device)
+    if not hasattr(bank, "cruise"):
+        lim = bank.speed_limit
+        snu = torch.tensor([is_snu(t) for t in bank.tokens], dtype=torch.bool, device=lim.device)
+        bank.cruise = torch.where(snu, lim.clamp(max=CRUISE_V), lim)
+        bank.speed_limit = torch.where(snu, lim, lim + CRUISE_MARGIN)
     return bank
 
 
@@ -138,12 +146,30 @@ CRITIC_OBS_DIM = OBS_DIM + PRIV_DIM
 # vs 0.34 for the ideal kinematic step); from rest nothing moves for 0.25 s + the stop-hold brake until the speed
 # reference passes 0.05 m/s (0.05 / a), then the launch surge gives the command at once (time to 0.2 m/s within
 # 0.05 s for a = 0.2..2); curvature tracks at once with gain 0.965 below 6 m/s, 1.01 above.
-# Not modelled: grade compensation error (+-0.2..0.4 m/s^2 on 4-15 deg slopes, sim is flat).
-CHAIN = dict(a_min=-6.0, a_max=2.2, tau=0.1, launch_dead=0.25, hold_v=0.05, k_gain_slow=0.965, k_slow_v=6.0)
+# Not modelled: grade compensation error (+-0.2..0.4 m/s^2 on 4-15 deg slopes, sim is flat); the first launch of a
+# fresh car (gear 0 -> 1: first motion 0.6 s at a = 2.2 .. 1.75 s at 0.5; restarts after a stop are as above).
+# tau re-fit 2026-11-30 for map v3.3 (stiffer zoox suspension; carla_garage/measure_chain.py, 4 flat spots, 5 Hz steps,
+# this discretization): best 0.07 (v2 0.08); per-decision speed error 0.034 vs 0.040 at tau 0.05 or 0.10.
+# a_max 2.2 -> 3.2 on 2026-12-01: the team raised throttle_max 0.75 -> 1.0 (pedal_map_zoox.yaml, flat 1.0 = 3.0-3.2).
+# Held steps from ~3.5 m/s: command 3.0 -> 3.1 within 0.3 s, command 8 saturates at 3.2; tau 0.07 still fits the steps
+# (0.072 vs best 0.071 m/s per decision). Only +-3 bang-bang every 0.2 s lags more (an extra ~0.1 s; the jerk term
+# keeps the policy away from that). Not modelled: grade_gain 0.78 feedforward (sim is flat).
+# 2026-12-01 dynamics check (carla_garage/check_dynamics.py -> check_dynamics_fit.py, map v3.3, 1748 flat decisions):
+# - a command <= hard_brake (-5) is the actuation's stop_request -> brake 1.0 -> -11 m/s^2, building with tau_hard
+#   0.15 (fit to the onset -0.9, -3.3, -5.9, -8.3, -9.3 .. per 0.05 s);
+#   the old clip at -6 under-predicted it by ~5 m/s^2 (one-step speed error 0.77 m/s, 2.9 m over 2 s)
+# - the front wheels follow the steer command 0.05 s late at ~72 deg/s: a first-order curvature lag tau_k 0.05 s cuts
+#   the one-step yaw error rms 0.29 -> 0.10 deg (a rate limit fits worse); speed gain 0.962 (2 m/s) .. 1.026 (10)
+#   is within 0.003 deg of the two-step gain below
+# Not modelled: the restart dead time varies 0.1-0.7 s in CARLA (the model's 0.27-0.35 s sits inside); at the rl
+# v_max (limit x 1.2) the car coasts between ~9.6 and 10.1 (model: holds 10); low-speed (< 2 m/s) braking on 4-15 deg
+# grades errs +-0.2 m/s per decision (grade feedforward fades below 2 m/s; sim is flat).
+CHAIN = dict(a_min=-11.0, a_max=3.2, tau=0.07, launch_dead=0.25, hold_v=0.05, k_gain_slow=0.965, k_slow_v=6.0,
+             hard_brake=-5.0, tau_hard=0.15, tau_k=0.05)
 V_MAX_FACTOR = 1.2                   # deploy: actuation v_max = speed limit x 1.2 (launch, planner:=rl)
 STOP_V, STOP_CAP = 0.1, 10.0         # "stopped" below this speed [m/s]; time stopped capped [s]
 BEV_PX, BEV_RES = 128, 0.5           # PlanT's BEV: 128 x 128 px at 0.5 m, ego at the centre, ahead = row 0
-DEST_FAR = 100.0                     # no destination in the window (all current data): the token says "far"
+DEST_FAR = 100.0                     # the ego slot's constant (no destination input, see the docstring)
 DECISION = 2                         # sim steps per decision: 5 Hz
 # reward (DriveRL A.4; see the module doc)
 W_GOALDIST = 1.0                     # goal-distance shaping, total over an episode that reaches its goal (ours)
@@ -155,6 +181,16 @@ Q_CROSS = 0.4                        # cross-lane: touching a solid lane marking
 CROSS_SHRINK = 0.25                   # m per side off the ego box for that test (calibration knob: the h5 markings are
                                      # 1-2 px = 0.5-1 m wide, so the raster over-reports touches; 0 = as specified)
 OVERSPEED_TOL = 2.23                 # m/s (5 mph) above the limit -> score 0
+# cruise speed (team decision 2026-12-01): 20 km/h under the deploy limit 30. One rule for every window: the speed-limit
+# input is the cruise + CRUISE_MARGIN. SNU windows (snu_v4: limit 30, the expert cruises at 20): input as logged,
+# cruise min(limit, CRUISE_V). PlanT windows (the expert drives at the limit, no cruise): cruise = the logged limit,
+# input = limit + CRUISE_MARGIN (user). Overspeed is against the input limit, the slow penalty against the cruise
+# (use_ego_size applies this to every loaded bank). The expert sets the pace (the goal is its logged position).
+CRUISE_V, CRUISE_MARGIN = 20.0 / 3.6, 10.0 / 3.6
+
+
+def target_speed(bank, sc):
+    return bank.cruise[sc] if hasattr(bank, "cruise") else bank.speed_limit[sc].clamp(max=CRUISE_V)
 # sustained overspeed (ours): an additive penalty once the ego has been over limit + OVER_MARGIN for OVER_HOLD s, so a
 # short pass above the limit stays cheap; up to W_OVER per decision (the quality term pays at most 1/75 = 0.013)
 OVER_MARGIN, OVER_HOLD, W_OVER = 3 / 3.6, 3.0, 0.02
@@ -163,7 +199,8 @@ OVER_MARGIN, OVER_HOLD, W_OVER = 3 / 3.6, 3.0, 0.02
 # or a walker in the corridor within BLOCK_DIST m for BLOCK_WAIT s opens PASS_T s in which touching a solid marking
 # scores Q_CROSS_PASS instead of Q_CROSS: a short pass through the oncoming lane, after waiting a little.
 SLOW_FRAC, SLOW_HOLD, W_SLOW = 0.5, 5.0, 0.01
-BLOCK_DIST, BLOCK_V, BLOCK_WAIT, PASS_T, Q_CROSS_PASS = 30.0, 1.0, 3.0, 10.0, 0.9
+BLOCK_DIST, BLOCK_V, BLOCK_WAIT, PASS_T, Q_CROSS_PASS = 30.0, 1.5, 3.0, 10.0, 0.9   # BLOCK_V 1.0 -> 1.5 (12-01): a
+# 5 km/h crawler (BRAKE_CRAWL, team test 2) blocks the way like a stopped car instead of counting as a queue
 # corridor lateral margin beyond body overlap (user 2026-11-27: a bus 2.84 m off the route, 0.29 m clear of the ego's
 # body, counted as "ahead" with the old 0.3 m margin; vehicles now count only on real overlap, walkers keep 0.3 m)
 CORR_MARGIN_VEH, CORR_MARGIN_PED = 0.0, 0.3
@@ -184,16 +221,20 @@ BRAKE_CAND, BRAKE_TRIG, BRAKE_DECEL, BRAKE_LAT = 0.06, 0.05, 10.0, 3.0   # cand 
 # stopped (a bus at a stop, a breakdown): something to pass. The -10 m/s^2 brakes keep their old rate (0.06 x 0.5),
 # so the policy is not taught more caution (user)
 BRAKE_STAY, STAY_DECEL = 0.5, 2.5
+# ours (12-01, team test scenario 2): a share BRAKE_CRAWL of the staying ones slows to CRAWL_V (5 km/h) and keeps going
+BRAKE_CRAWL, CRAWL_V = 0.4, 1.4
 INSERT_DIST, INSERT_YAW = 5.0, 0.35
 INSERT_FAR_MIN, INSERT_FAR_T = 15.0, 3.0  # ours: also insert an agent this far from the ego [m] / [s x closing speed]
 PLANT_CLASS = (1.0, 2.0, 3.0, 3.0)   # minisim type (vehicle, pedestrian, bicycle, static) -> PlanT class
 RAY_SAMPLES = ObsConfig().ray_samples
 RANGE, FRONT = 50.0, 2.0             # PlanT: objects inside x^2/FRONT^2 + y^2 <= RANGE^2 (x > 0), circle behind
+OBJ_MAX_DIST = 64.0                  # and within this distance: the CARLA data saves boxes within 64 m (bb_save_radius),
+                                     # the ellipse alone reaches 100 m ahead; deploy uses the same cut (team, 2026-11-30)
 IDM = dict(a_max=2.0, b=3.0, headway=1.5, s_min=1.0, kp=1.0, kv=2.0, look=50.0)   # reactive agents
 
 
 # ----------------------------------------------------------------------------- observation
-def plant_obs(bank, sc, x, y, yaw, v, s, t, hist, dest=None, agents=None):
+def plant_obs(bank, sc, x, y, yaw, v, s, t, hist, agents=None):
     """(B, OBS_DIM) for env state tensors of shape (B,). ``hist`` (B, HIST_DIM); ``agents`` = (states, valid) if not
     the log at t. The BEV is not in the vector: its key (sc, x, y, yaw) is, and the policy renders the image."""
     _BEV["bank"] = bank                  # the key's scenario index refers to this bank
@@ -202,8 +243,7 @@ def plant_obs(bank, sc, x, y, yaw, v, s, t, hist, dest=None, agents=None):
     c, si = torch.cos(yaw)[:, None], torch.sin(yaw)[:, None]
     to_ego = lambda dx, dy: (dx * c + dy * si, -dx * si + dy * c)  # noqa: E731
 
-    dest = torch.full_like(v, DEST_FAR) if dest is None else dest.clamp(max=DEST_FAR)
-    ego = torch.stack([v, bank.speed_limit[sc], dest], 1)
+    ego = torch.stack([v, bank.speed_limit[sc], torch.full_like(v, DEST_FAR)], 1)
 
     offs = 2.5 + torch.arange(N_ROUTE, device=dev, dtype=torch.float32)
     rx, ry = route_points(bank, sc, s[:, None] + offs[None])
@@ -216,6 +256,7 @@ def plant_obs(bank, sc, x, y, yaw, v, s, t, hist, dest=None, agents=None):
     ag, ok = agents if agents is not None else logged_agents(bank, sc, t)
     lx, ly = to_ego(ag[..., 0] - x[:, None], ag[..., 1] - y[:, None])
     ok = ok & (torch.where(lx > 0, (lx / FRONT) ** 2 + ly ** 2, lx ** 2 + ly ** 2) <= RANGE ** 2)
+    ok = ok & (lx ** 2 + ly ** 2 <= OBJ_MAX_DIST ** 2)
     k = min(N_OBJ, A)
     idx = torch.where(ok, lx ** 2 + ly ** 2, torch.full_like(lx, float("inf"))).topk(k, largest=False).indices
     g = lambda z: torch.gather(z, 1, idx)  # noqa: E731
@@ -400,10 +441,9 @@ class SimPlanTCondition(nn.Module):
         from plant_variables import PlanTVariables
         self.register_buffer("bev_colors", torch.tensor(PlanTVariables.bev_colors, dtype=torch.float32))
         self.ego_speed_emb = nn.Linear(1, E)
-        self.dest_emb = nn.Linear(1, E)
         self.hist_emb = nn.Linear(HIST_DIM, E)                 # added to the speed token
         self.register_buffer("hist_scale", torch.tensor([15.0, 1.0, 1.0] * N_HIST + [STOP_CAP, 1.0]))
-        for m in (self.ego_speed_emb, self.dest_emb, self.hist_emb):   # zero: a loaded checkpoint starts unchanged
+        for m in (self.ego_speed_emb, self.hist_emb):   # zero: a loaded checkpoint starts unchanged
             nn.init.zeros_(m.weight)
             nn.init.zeros_(m.bias)
         n_plan = self.enc.wp_token.shape[0]
@@ -429,7 +469,7 @@ class SimPlanTCondition(nn.Module):
                 emb[m] = e
         speed = enc.speed_emb(ego[:, 1:2] / self.v_scale) + self.ego_speed_emb(ego[:, 0:1] / self.v_scale) \
             + self.hist_emb(hist / self.hist_scale)
-        rt = enc.route_emb(route.flatten(1)) + self.dest_emb(ego[:, 2:3] / DEST_FAR)
+        rt = enc.route_emb(route.flatten(1))
         with torch.no_grad():
             img = self.bev_colors[BEV_SOURCE(key).long()].permute(0, 3, 1, 2)   # (B, 3, 128, 128) as PlanT feeds it
         bev = enc.bev_encoder(img.to(speed.dtype) if speed.dtype != torch.float32 else img)
@@ -455,13 +495,17 @@ def make_actor(device="cpu", init_ckpt="", std_init=0.1, sample_steps=10):
     if init_ckpt:
         sd = torch.load(init_ckpt, map_location="cpu", weights_only=False)
         if "actor" in sd:                                       # ours
-            actor.model.load_state_dict(sd["actor"])
+            a = dict(sd["actor"])
+            w, b = a.pop("condition.dest_emb.weight", None), a.pop("condition.dest_emb.bias", None)
+            if w is not None:     # before 2026-12-01: dest_emb of the constant 1 (DEST_FAR / DEST_FAR) -> route_emb's bias
+                a["condition.enc.route_emb.bias"] = a["condition.enc.route_emb.bias"] + w[:, 0] + b
+            actor.model.load_state_dict(a)
         else:                                                   # PlanT-Flow Lightning
             sd = {k[len("model.condition."):]: w for k, w in sd["state_dict"].items()
                   if k.startswith("model.condition.")
                   and ".enc.heads." not in k and not k.startswith("model.condition.stop")}
             miss, unexp = actor.model["condition"].load_state_dict(sd, strict=False)
-            new = {"ego_speed_emb.weight", "ego_speed_emb.bias", "dest_emb.weight", "dest_emb.bias",
+            new = {"ego_speed_emb.weight", "ego_speed_emb.bias",
                    "hist_emb.weight", "hist_emb.bias", "bev_colors", "hist_scale"}
             assert set(miss) <= new and not unexp, (miss, unexp)
         actor.update()                                          # model_last <- model
@@ -654,12 +698,18 @@ class PlantEnv(VecEnv):
         self.hist = torch.zeros(n, HIST_DIM, device=dev)     # layout of hist_from_log
         self.over_t = f()                                     # time over limit + OVER_MARGIN [s]
         self.a_real, self.launch_t = f(), f()                 # deploy chain: realized accel, time waiting at rest
+        self.k_real = f()                                     # deploy chain: realized curvature (normalised)
+        self.u_a_min = CHAIN["a_min"] / cfg.action.accel_scale if chain else -1.0   # full brake -11 < the -8 action
         self.slow_t, self.block_t, self.pass_t = f(), f(), f()  # slow penalty / blocked / pass window timers [s]
         self.restart_t = f()                                  # stopped while the queue ahead moves / is far [s]
         self.avoid = torch.zeros(n, dtype=torch.bool, device=dev)   # set by _pass_state each decision
         self.released, self.brk_cand, self.brk_on, self.brk_stay = nb(A), nb(A), nb(A), nb(A)
+        self.brk_crawl = nb(A)
         self.idm_s, self.idm_v = torch.zeros(n, A, device=dev), torch.zeros(n, A, device=dev)
         self.tab = _idm_tables(bank) if (reactive_frac > 0 or self.front_brake) else None
+        # "+cross" / "+onc" / "+busgo" / "+xcar" hard scenes (make_hard_scenes): the crossing car, the oncoming car over the
+        # centre line and the departing bus must not yield -> always log replay
+        self.log_only = torch.tensor([any(k in t for k in ("+cross", "+onc", "+busgo", "+xcar")) for t in bank.tokens], dtype=torch.bool, device=dev)
         self.rng = torch.Generator(device="cpu").manual_seed(seed + 7)
         self.last_q = {}
         self._place(torch.arange(n, device=dev), self.sc.clone())
@@ -695,10 +745,12 @@ class PlantEnv(VecEnv):
         self.ttc_bad[env_idx] = False
         for v in self.prev.values():
             v[env_idx] = float("nan")
-        self.reactive[env_idx] = rand(k) < self.reactive_frac
+        self.reactive[env_idx] = (rand(k) < self.reactive_frac) & ~self.log_only[sc]
         self.hist[env_idx] = hist_from_log(b, sc, t0, self.cfg)
         self.over_t[env_idx] = 0.0
-        self.a_real[env_idx] = (expert_u(b, sc, t0, self.cfg)[:, 0] * self.cfg.action.accel_scale).clamp(CHAIN["a_min"], CHAIN["a_max"])
+        u0 = expert_u(b, sc, t0, self.cfg)
+        self.a_real[env_idx] = (u0[:, 0] * self.cfg.action.accel_scale).clamp(CHAIN["a_min"], CHAIN["a_max"])
+        self.k_real[env_idx] = u0[:, 1]
         self.launch_t[env_idx] = 0.0
         self.slow_t[env_idx], self.block_t[env_idx], self.pass_t[env_idx] = 0.0, 0.0, 0.0
         self.restart_t[env_idx] = 0.0
@@ -721,6 +773,7 @@ class PlantEnv(VecEnv):
         self.released[env_idx] = present                                      # the rest waits for insertion
         self.brk_on[env_idx] = False
         self.brk_stay[env_idx] = False
+        self.brk_crawl[env_idx] = False
         self.brk_cand[env_idx] = False
         if self.tab is not None:
             self.idm_s[env_idx] = self.tab["S"][sc[:, None], ar, t0[:, None]]
@@ -796,7 +849,9 @@ class PlantEnv(VecEnv):
         self.idm_s = torch.where(trig & ~self._live_mask(), s_log, self.idm_s)   # replay agents: from the log
         self.idm_v = torch.where(trig, torch.hypot(ag[..., 3], ag[..., 4]), self.idm_v)
         self.brk_on |= trig
-        self.brk_stay |= trig & (torch.rand(trig.shape, generator=self.rng).to(self.device) < BRAKE_STAY)
+        stay = trig & (torch.rand(trig.shape, generator=self.rng).to(self.device) < BRAKE_STAY)
+        self.brk_stay |= stay
+        self.brk_crawl |= stay & (torch.rand(trig.shape, generator=self.rng).to(self.device) < BRAKE_CRAWL)
         self.brk_cand &= ~trig
 
     def _idm_advance(self):
@@ -836,7 +891,8 @@ class PlantEnv(VecEnv):
                             torch.full_like(g, 1e3))
         a_trk = (P["kp"] * (S1 - self.idm_s) + P["kv"] * (V1 - v)).clamp(-6.0, P["a_max"])
         a = torch.minimum(a_trk, a_int).clamp(-8.0, 3.0)
-        a = torch.where(self.brk_on, torch.where(self.brk_stay, torch.full_like(a, -STAY_DECEL),
+        stay_a = torch.where(self.brk_crawl & (v <= CRAWL_V), torch.zeros_like(a), torch.full_like(a, -STAY_DECEL))
+        a = torch.where(self.brk_on, torch.where(self.brk_stay, stay_a,
                                                  torch.full_like(a, -BRAKE_DECEL)), a)   # A.1.2: -10 m/s^2 until stopped
         v2 = (v + a * self.cfg.dt).clamp(0.0, 30.0)
         s2 = (self.idm_s + 0.5 * (v + v2) * self.cfg.dt).minimum(tab["S"][sc][..., -1])
@@ -846,6 +902,7 @@ class PlantEnv(VecEnv):
         self.idm_v = torch.where(m & ~spawn, v2, V1)
         self.brk_on &= ~spawn & ((v2 > 0) | self.brk_stay)    # stopped -> back to its provider (log or IDM), unless
         self.brk_stay &= self.brk_on                          # it stays (BRAKE_STAY)
+        self.brk_crawl &= self.brk_on
 
     # --- PolicyFlow API
     def reset(self, ids=None):
@@ -930,14 +987,17 @@ class PlantEnv(VecEnv):
     def _chain(self, u):
         """One sim step of the deploy control chain (CHAIN): the command -> what the zoox realizes."""
         dt, acs = self.cfg.dt, self.cfg.action.accel_scale
-        a = (u[:, 0] * acs).clamp(CHAIN["a_min"], CHAIN["a_max"])
+        a = (u[:, 0] * acs).clamp(max=CHAIN["a_max"])
+        a = torch.where(a <= CHAIN["hard_brake"], torch.full_like(a, CHAIN["a_min"]), a)   # stop_request: full brake
         rest = self.v < CHAIN["hold_v"]
         wait = rest & (a > 0) & (self.launch_t < CHAIN["launch_dead"] + CHAIN["hold_v"] / a.clamp(min=1e-3))
         self.launch_t = torch.where(rest & (a > 0), self.launch_t + dt, torch.zeros_like(a))
-        lag = self.a_real + (torch.where(wait, torch.zeros_like(a), a) - self.a_real) * (dt / (CHAIN["tau"] + dt))
+        tau = torch.where(a <= CHAIN["hard_brake"], CHAIN["tau_hard"], CHAIN["tau"])         # full brake builds slower
+        lag = self.a_real + (torch.where(wait, torch.zeros_like(a), a) - self.a_real) * (dt / (tau + dt))
         self.a_real = torch.where(rest & (a > 0) & ~wait, a, lag)          # launch: no lag after the dead time
         gain = torch.where(self.v < CHAIN["k_slow_v"], CHAIN["k_gain_slow"], 1.0)
-        return torch.stack([self.a_real / acs, u[:, 1] * gain], 1)
+        self.k_real = self.k_real + (u[:, 1] * gain - self.k_real) * (dt / (CHAIN["tau_k"] + dt))   # steering lag
+        return torch.stack([self.a_real / acs, self.k_real], 1)
 
     def step(self, u):
         dev = self.device
@@ -1015,7 +1075,7 @@ class PlantEnv(VecEnv):
         self.block_t = torch.where(blocked, self.block_t + dt, torch.zeros_like(self.block_t))
         self.pass_t = torch.where(self.block_t >= BLOCK_WAIT, torch.full_like(self.pass_t, PASS_T),
                                   (self.pass_t - dt).clamp(min=0.0))
-        v_ref = SLOW_FRAC * self.bank.speed_limit[self.sc]
+        v_ref = SLOW_FRAC * target_speed(self.bank, self.sc)
         slow = (self.v < v_ref) & ~follow & ~self.goal
         self.slow_t = torch.where(slow, self.slow_t + dt, torch.zeros_like(self.slow_t))
         stuck = (self.v < 0.3) & near & (typ == 0) & ((vlead > RESTART_V) | (gap > RESTART_GAP)) & ~self.goal

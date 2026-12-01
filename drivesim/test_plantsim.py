@@ -147,6 +147,7 @@ print(f"insertion / braking ok: braking agent-steps {braked}, held-back agent-st
 
 # --- ours (2026-11-26): stay-stopped front brakes -> blocked -> pass window; slow penalty; sidewalk walkers ignored
 P.BRAKE_TRIG, P.BRAKE_STAY, trig0, stay0 = 1.0, 1.0, P.BRAKE_TRIG, P.BRAKE_STAY
+crawl0, P.BRAKE_CRAWL = P.BRAKE_CRAWL, 0.0                      # this check: stop-and-stay only
 env = P.PlantEnv(bank, cfg, num_envs=S, project=True, randomize=True, reactive_frac=0.0)
 env.reset(torch.arange(S))
 ag0, _ = env.agent_state()
@@ -188,18 +189,20 @@ assert (~ped_lead | on_road | (spd > 0.3)).all(), "a still walker off the road c
 (gcore, _), _, _ = P.corridor(env, core=True)
 assert (gcore >= gap).all(), "the projection's core corridor must be a subset of the body corridor"
 P.BRAKE_TRIG, P.BRAKE_STAY = trig0, stay0
+P.BRAKE_CRAWL = crawl0
 print(f"pass / slow / restart ok: pass window opened in {int(opened.sum())} envs, {len(r_slow)} slow-penalised decisions, "
       f"{int(keep.sum())} envs restart-penalised")
 
 # --- starts from rest (reactive envs only)
 env = P.PlantEnv(bank, cfg, num_envs=S, randomize=True, reactive_frac=1.0, rest_frac=1.0)
 env.reset(torch.arange(S))
-assert (env.v == 0).all() and (env.hist[:, -2] <= 5.0).all() and (env.hist[:, 0:3 * P.N_HIST] == 0).all()
+m = env.reactive                                    # log-replay hard scenes (+cross/+onc/+busgo/+xcar) never rest-start
+assert m.any() and (env.v[m] == 0).all() and (env.hist[m, -2] <= 5.0).all() and (env.hist[m, 0:3 * P.N_HIST] == 0).all()
 print("rest starts ok")
 co = env._obs_dict()["critic_observations"]
 assert co.shape == (S, P.CRITIC_OBS_DIM) and torch.isfinite(co).all()
 pr = co[:, P.OBS_DIM:]
-assert (pr[:, 0] == 1).all() and ((pr[:, 1] > 0) & (pr[:, 1] <= 1)).all()     # reactive; time left
+assert (pr[:, 0] == m.float()).all() and ((pr[:, 1] > 0) & (pr[:, 1] <= 1)).all()     # reactive flag; time left
 critic0 = P.make_critic("cpu", actor)
 assert all(not p_.requires_grad for p_ in critic0.bev.parameters()), "bev not frozen"
 assert critic0(co).squeeze(-1).shape == (S,), critic0(co).shape
@@ -217,7 +220,7 @@ hits_from_behind = 0
 for _ in range(40):                                        # ego brakes to a stop and stays
     _, _, term, info = env.step(torch.tensor([[-1.0, 0.0]]).expand(S, 2))
     hits_from_behind += int(env.flag["collision"].sum() - env.flag["at_fault"].sum())
-assert (env.t_start <= 70).all() and env.reactive.all()
+assert (env.t_start <= 70).all() and (env.reactive == ~env.log_only[env.sc]).all()   # log-replay hard scenes stay replay
 ag, av = env.agent_state()
 assert torch.isfinite(ag[av]).all()
 print("reactive ok: non-fault contacts with a stopped ego:", hits_from_behind,
@@ -312,5 +315,15 @@ if snu:
     env.step(torch.tensor([[1.0, 0.0]]).repeat(sb.S, 1))
     moving = v0 > 1.0
     assert ((env.v - v0)[moving] / 0.2 <= P.CHAIN["a_max"] + 1e-3).all()
+    # 2026-12-01 dynamics check: a command <= -5 is a full brake (CARLA: -2.94 m/s in the first 0.4 s), and the
+    # curvature follows with tau_k (first decision after a step: 1 - e-ish of the commanded yaw change)
+    env.reset()
+    env.v[:], env.a_real[:], env.k_real[:] = 8.0, 0.0, 0.0
+    v0, yaw0 = env.v.clone(), env.yaw.clone()
+    env.step(torch.tensor([[-5.5 / 8, 0.2]]).repeat(sb.S, 1))
+    env.step(torch.tensor([[-5.5 / 8, 0.2]]).repeat(sb.S, 1))
+    dv = (env.v - v0).median()                                                  # (an env may have been reset)
+    assert -3.2 < dv < -2.7, dv
+    assert env.k_real.median() > 0.95 * 0.2 * P.CHAIN["k_gain_slow"], env.k_real            # caught up after 0.4 s
     print(f"deploy alignment ok: rays {ray_ok:.4f} bev {bev_ok:.4f} equal to h5_bank; {nb} buses in {sb.S} SNU windows")
 print("plantsim self-check OK")

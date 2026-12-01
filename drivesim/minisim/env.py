@@ -110,7 +110,8 @@ class VecEnv:
     def step(self, u):
         """Advance every live environment by one step. ``u`` is the normalised action, (N, 2)."""
         b, cfg, rc = self.bank, self.cfg, self.cfg.reward
-        u = torch.as_tensor(u, dtype=torch.float32, device=self.device).clamp(-1.0, 1.0)
+        u = torch.as_tensor(u, dtype=torch.float32, device=self.device)
+        u = torch.stack([u[:, 0].clamp(getattr(self, "u_a_min", -1.0), 1.0), u[:, 1].clamp(-1.0, 1.0)], 1)
         a = u[:, 0] * cfg.action.accel_scale
         k = u[:, 1] * cfg.action.curv_scale
         live = self.alive

@@ -36,7 +36,9 @@ if A.limit_eval:
     sets = {k: v[:A.limit_eval] for k, v in sets.items()}
 actor = P.make_actor(A.device, A.ckpt)
 has_chain = "chain" in inspect.signature(P.evaluate).parameters
-CHAIN = dict(a_min=-6.0, a_max=2.2, tau=0.1, launch_dead=0.25, hold_v=0.05, k_gain_slow=0.965, k_slow_v=6.0)  # = plantsim.CHAIN
+CHAIN = dict(a_min=-11.0, a_max=3.2, tau=0.07, launch_dead=0.25, hold_v=0.05, k_gain_slow=0.965, k_slow_v=6.0,
+             hard_brake=-5.0, tau_hard=0.15, tau_k=0.05)  # = plantsim.CHAIN (2026-12-01)
+# (the old VecEnv clamps the executed accel at -8: the shim's full brake is -8, not -11)
 SHIM = {"on": False}
 
 if not has_chain:   # older plantsim: same chain as plantsim.PlantEnv._chain, spliced into its VecEnv.step calls
@@ -48,20 +50,24 @@ if not has_chain:   # older plantsim: same chain as plantsim.PlantEnv._chain, sp
                 return _Vec.step(self, u)
             if getattr(self, "a_real", None) is None or len(self.a_real) != len(u):
                 self.a_real, self.launch_t = torch.zeros_like(u[:, 0]), torch.zeros_like(u[:, 0])
+                self.k_real = torch.zeros_like(u[:, 0])
             acs, dt = self.cfg.action.accel_scale, self.cfg.dt
-            a = (u[:, 0] * acs).clamp(CHAIN["a_min"], CHAIN["a_max"])
+            a = (u[:, 0] * acs).clamp(max=CHAIN["a_max"])
+            a = torch.where(a <= CHAIN["hard_brake"], torch.full_like(a, CHAIN["a_min"]), a)
             rest = self.v < CHAIN["hold_v"]
             wait = rest & (a > 0) & (self.launch_t < CHAIN["launch_dead"] + CHAIN["hold_v"] / a.clamp(min=1e-3))
             self.launch_t = torch.where(rest & (a > 0), self.launch_t + dt, torch.zeros_like(a))
-            lag = self.a_real + (torch.where(wait, torch.zeros_like(a), a) - self.a_real) * (dt / (CHAIN["tau"] + dt))
+            tau = torch.where(a <= CHAIN["hard_brake"], CHAIN["tau_hard"], CHAIN["tau"])         # full brake builds slower
+            lag = self.a_real + (torch.where(wait, torch.zeros_like(a), a) - self.a_real) * (dt / (tau + dt))
             self.a_real = torch.where(rest & (a > 0) & ~wait, a, lag)
             gain = torch.where(self.v < CHAIN["k_slow_v"], CHAIN["k_gain_slow"], 1.0)
-            return _Vec.step(self, torch.stack([self.a_real / acs, u[:, 1] * gain], 1))
+            self.k_real = self.k_real + (u[:, 1] * gain - self.k_real) * (dt / (CHAIN["tau_k"] + dt))
+            return _Vec.step(self, torch.stack([self.a_real / acs, self.k_real], 1))
 
     def _place_reset(self, env_idx, sc):   # ponytail: a_real starts at 0, not the expert's accel (a 0.1 s lag)
         out = _place(self, env_idx, sc)
         if getattr(self, "a_real", None) is not None:
-            self.a_real[env_idx], self.launch_t[env_idx] = 0.0, 0.0
+            self.a_real[env_idx], self.launch_t[env_idx], self.k_real[env_idx] = 0.0, 0.0, 0.0
         return out
 
     P.VecEnv, P.PlantEnv._place = _ChainVec, _place_reset

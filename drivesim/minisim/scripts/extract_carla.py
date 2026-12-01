@@ -55,7 +55,8 @@ ROUTE_AHEAD = 60.0                          # route must run this far past the w
 STITCH_DIST = 3.0                           # m, a planner point joins the stitched route if this close to its end
 STITCH_MIN = 0.5                            # m, ... and at least this far ahead along its tangent (dedup)
 ROUTE_BACK = 10.0                           # m, route_original starts 2.5 m ahead: extend it back past the ego
-MARGIN = 40.0                               # map crop around the ego path and route (rays reach 30 m)
+CONTACT_SHRINK = 0.0                        # m off both boxes' length and width for the logged-contact drop (--contact-shrink)
+MARGIN = 40.0                             # map crop around the ego path and route (rays reach 30 m)
 H5 = os.path.join(os.path.dirname(os.path.abspath(__file__)), *[".."] * 3,
                   "carla_garage", "birds_eye_view", "maps_2ppm_cv")
 
@@ -111,6 +112,19 @@ def _extend(path, length):
         return None
     extra = np.arange(1, int(length) + 2)
     return np.r_[path, path[-1] + extra[:, None] * hd / np.linalg.norm(hd)]
+
+
+def _extend_on_plan(path, plans, length):
+    """Append the stitched planner route beyond the path's end (an ego that stopped for good has no heading of its
+    own to extend along), then straight along the planner's heading."""
+    pl = stitch_plan(plans) if plans and len(plans[0]) >= 2 else None
+    if pl is None or len(pl) < 2:
+        return None
+    k = int(np.argmin(np.linalg.norm(pl - path[-1], axis=1)))
+    ext = np.r_[path, pl[k + 1:]]
+    seg = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(ext, axis=0), axis=1))]
+    full = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))][-1] + length
+    return ext if seg[-1] >= full else _extend(ext, full - seg[-1])
 
 
 def _densify(path, ds=0.5):
@@ -176,9 +190,12 @@ def make_window(token, town, ego, actors, plan, f0, out_dir):
     s_end = seg[WIN]
     f_last = f0 + np.searchsorted(seg, s_end + ROUTE_AHEAD)     # source frames the expert path / plan reach to
     if seg[-1] < s_end + ROUTE_AHEAD:   # route ends soon after the window: extend it straight (lookahead only)
-        path = _extend(path, s_end + ROUTE_AHEAD - seg[-1])
-        if path is None:
+        ext = _extend(path, s_end + ROUTE_AHEAD - seg[-1])
+        if ext is None:   # ego stands still at the log's end (stuck / timed out): continue along the planner route
+            ext = _extend_on_plan(path, [p - org for p in plan[f0:] if len(p)], s_end + ROUTE_AHEAD - seg[-1])
+        if ext is None:
             return "route too short"
+        path = ext
         seg = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))]
     path = path[: np.searchsorted(seg, s_end + ROUTE_AHEAD) + 1]
     expert_path = _smooth(_densify(path))
@@ -265,7 +282,7 @@ def make_window(token, town, ego, actors, plan, f0, out_dir):
         asize[j], atype[j] = first[4:6], first[6]
     agents[~valid] = 0.0
 
-    if A and _contact(egolog, ego[f0, 4:6], agents, valid, asize):
+    if A and _contact(egolog, ego[f0, 4:6], agents, valid, asize, shrink=CONTACT_SHRINK):
         return "logged contact"
 
     # crop around the ego AND the whole route: a policy faster than the expert drives past the expert's end
@@ -309,9 +326,12 @@ def main():
     ap.add_argument("--stride", type=int, default=40, help="source frames between window starts (10 s)")
     ap.add_argument("--limit", type=int, default=0, help="first N routes only")
     ap.add_argument("--accel-range", default="", help="lo,hi rebuilt-ego accel [m/s^2], e.g. -6,2.2 (the zoox chain)")
+    ap.add_argument("--contact-shrink", type=float, default=0.0,
+                    help="m off both boxes (length, width) for the logged-contact drop: close passes stay, real hits go")
     A = ap.parse_args()
     os.makedirs(A.out, exist_ok=True)
-    global A_RANGE
+    global A_RANGE, CONTACT_SHRINK
+    CONTACT_SHRINK = A.contact_shrink
     if A.accel_range:                                  # forked workers inherit it
         A_RANGE = tuple(float(x) for x in A.accel_range.split(","))
     routes = sorted(d for d in glob.glob(os.path.join(A.data, "*", "*")) if os.path.isdir(os.path.join(d, "boxes")))
