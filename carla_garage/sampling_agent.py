@@ -22,7 +22,7 @@ sys.path[:0] = [f"{_ROOT}/snu_taxi_sampling_planner", f"{_ROOT}/snu_taxi_actuati
 from snu_taxi_sampling_planner.planner import SamplingPlanner, Params  # noqa: E402
 from snu_taxi_sampling_planner.drivable import DrivableGrid  # noqa: E402
 
-MAP_DIR = os.environ.get("SAMPLING_MAP_DIR", f"{_ROOT}/snu_taxi_offline_route/snu_taxi_offline_map/assets/snu_upper_eng_v1")
+MAP_DIR = os.environ.get("SAMPLING_MAP_DIR", f"{_ROOT}/snu_taxi_offline_route/snu_taxi_offline_map/assets/snu_upper_eng_v1_sp")   # = snu_taxi_eval common_args map_dir (+ Shoulder / Parking)
 
 
 def get_entry_point():
@@ -51,8 +51,9 @@ class SamplingAgent(DataAgent):
       if t.location.distance(ego_loc) > 70:
         continue
       v, e = a.get_velocity(), a.bounding_box.extent
-      out.append([a.id, t.location.x, -t.location.y, -math.radians(t.rotation.yaw), v.x, -v.y, 2 * e.x, 2 * e.y])
-    return np.asarray(out, dtype=np.float64).reshape(-1, 8)
+      cls = 8 if a.type_id.startswith("walker") else 0     # /perception/objects class (nuScenes order, 8 pedestrian)
+      out.append([a.id, t.location.x, -t.location.y, -math.radians(t.rotation.yaw), v.x, -v.y, 2 * e.x, 2 * e.y, cls])
+    return np.asarray(out, dtype=np.float64).reshape(-1, 9)
 
   def _get_control(self, input_data, plant):
     tick_data = self.tick_autopilot(input_data)
