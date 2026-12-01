@@ -2,8 +2,8 @@
 *.ckpt
 carla/
 results/
-datasets/
+/datasets
 logs/
 PlanT/outputs/
-runs/
+/runs
 exports/

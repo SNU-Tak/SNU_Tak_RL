@@ -40,6 +40,7 @@ from srunner.scenariomanager.scenarioatomics.atomic_criteria import (CollisionTe
 from srunner.scenarios.basic_scenario import BasicScenario
 from srunner.scenarios.background_activity import BackgroundBehavior
 from srunner.scenarios import background_walkers
+from srunner.scenarios import snu_events
 from srunner.scenariomanager.weather_sim import RouteWeatherBehavior
 from srunner.scenariomanager.lights_sim import RouteLightsBehavior
 from srunner.scenariomanager.timer import RouteTimeoutBehavior
@@ -148,7 +149,7 @@ class RouteScenario(BasicScenario):
         elevate_transform = self.route[0][0]
         elevate_transform.location.z += 0.5
 
-        ego_vehicle = CarlaDataProvider.request_new_actor('vehicle.lincoln.mkz_2020',
+        ego_vehicle = CarlaDataProvider.request_new_actor(os.environ.get('EGO_BLUEPRINT', 'vehicle.lincoln.mkz_2020'),  # ours: EGO_BLUEPRINT
                                                           elevate_transform,
                                                           rolename='hero')
         if not ego_vehicle:
@@ -455,6 +456,9 @@ class RouteScenario(BasicScenario):
         walkers = background_walkers.from_env(self.ego_vehicles[0], self.route)  # BACKGROUND_WALKERS=N, off by default
         if walkers is not None:
             behavior.add_child(walkers)
+        events = snu_events.from_env(self.ego_vehicles[0], self.route)  # SNU_EVENTS=1 (ours), off by default
+        if events is not None:
+            behavior.add_child(events)
 
         behavior.add_children(scenario_behaviors)
         return behavior

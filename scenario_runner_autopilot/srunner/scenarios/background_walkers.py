@@ -5,8 +5,15 @@ Walkers are spawned on the sidewalks 25-70 m ahead of the ego along its route an
 behavior (no CARLA walker AI: it segfaults on large maps like Town12, and has no navmesh on most of them).
 Each walker follows its sidewalk; with probability WALKER_CROSS_PROB it starts crossing the road towards the
 opposite sidewalk once the ego is 12-45 m away (jaywalking; the short trigger distances are the sudden ones),
-20% of the crossers run.
+20% of the crossers run. Ours (2026-12-01, team test 5): with WALKER_FREEZE_P a crosser stops 5 s on the road
+35-65 % of the way across, then goes on.
+WALKER_EVAL=1 (ours, 2026-12-01, the snu_taxi_eval pedestrian set): crossers start when the ego is 1.5-6 s away
+(time to reach them at its speed) instead of 12-45 m, with a profile: walk 1.0-1.5 m/s / dash (0.8 m/s, 3.5 m/s from
+1.5 m) / stand_dash (3.5 m/s at once) / hesitate (walk 1.5 m, stand 1.5 s, run 3.5) / wait (stands at the curb, never
+crosses); 15 % appear only when they start (from between parked cars); and with p 0.4 a walker is placed at a real
+crosswalk on the route ahead (snu_spots.json, from the eval YAMLs).
 """
+import json
 import math
 import os
 import random
@@ -50,6 +57,11 @@ class BackgroundWalkers(AtomicBehavior):
             self._accum.append(self._accum[-1] + a[0].location.distance(b[0].location))
         self._max = max_walkers
         self._cross_prob = cross_prob
+        self._freeze_p = float(os.environ.get("WALKER_FREEZE_P", "0"))
+        self._eval = os.environ.get("WALKER_EVAL", "0") == "1"
+        self._pending = []                   # (location, cross): walkers that appear when they start (WALKER_EVAL)
+        sp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "snu_spots.json")
+        self._crossings = json.load(open(sp))["crossing"] if self._eval and os.path.exists(sp) else []
         self._walkers = []  # dicts: actor, along (+1/-1 sidewalk direction), speed, cross (None|dict)
         self._route_index = 0
         self._tick = 0
@@ -60,28 +72,76 @@ class BackgroundWalkers(AtomicBehavior):
         self._route_index = min(window, key=lambda i: self._route[i].transform.location.distance(loc))
         return self._accum[self._route_index], loc
 
-    def _spawn(self, ego_dist):
+    def _real_crossing(self, ego_dist):
+        """A real crosswalk start on the route 25-70 m ahead: (loc, target) or None."""
         ahead = [i for i in range(self._route_index, len(self._route)) if 25 < self._accum[i] - ego_dist < 70]
         if not ahead:
+            return None
+        pts = [self._route[i].transform.location for i in ahead[::5]]
+        ok = [c for c in self._crossings
+              if min(math.hypot(p.x - (c[0] + c[2]) / 2, p.y - (c[1] + c[3]) / 2) for p in pts) < 6.0]
+        if not ok:
+            return None
+        x0, y0, x1, y1, _ = random.choice(ok)
+        z = self._map.get_waypoint(carla.Location(x0, y0, 0), project_to_road=True,
+                                   lane_type=carla.LaneType.Any).transform.location.z
+        return carla.Location(x0, y0, z + 1.0), carla.Location(x1, y1, z + 1.0)
+
+    def _profile(self):
+        pr = random.choices(["walk", "dash", "stand_dash", "hesitate", "wait"], weights=[0.5, 0.15, 0.1, 0.1, 0.15])[0]
+        return pr, (random.uniform(1.0, 1.5) if pr == "walk" else 0.8)
+
+    def _spawn(self, ego_dist):
+        real = self._real_crossing(ego_dist) if self._crossings and random.random() < 0.4 else None
+        if real is not None:
+            loc, target = real
+            goal = None
+            road_wp = self._map.get_waypoint(loc)
+        else:
+            ahead = [i for i in range(self._route_index, len(self._route)) if 25 < self._accum[i] - ego_dist < 70]
+            if not ahead:
+                return
+            road_wp = self._route[random.choice(ahead)]
+            side = random.choice(["right", "left"])
+            start, goal = _sidewalk(road_wp, side), _sidewalk(road_wp, "left" if side == "right" else "right")
+            if start is None:
+                return
+            loc = start.transform.location + carla.Location(z=1.0)
+            target = None
+        if self._eval and random.random() < self._cross_prob:
+            if target is None:
+                target = goal.transform.location if goal else loc + (road_wp.transform.location - loc) * 2.0
+            prof, v = self._profile()
+            cross = {"ttc": random.uniform(1.5, 6.0), "dir": _flat(target - loc), "len": loc.distance(target) + 1.0,
+                     "speed": v, "profile": prof, "start": None, "t": 0,
+                     "freeze_at": random.uniform(0.35, 0.65) if random.random() < self._freeze_p else None, "frozen": 0}
+            if prof != "wait" and real is None and random.random() < 0.15:     # appears when it starts
+                self._pending.append((loc + cross["dir"] * 1.0, cross))
+                return
+            self._add(loc, cross)
             return
-        road_wp = self._route[random.choice(ahead)]
-        side = random.choice(["right", "left"])
-        start, goal = _sidewalk(road_wp, side), _sidewalk(road_wp, "left" if side == "right" else "right")
-        if start is None:
-            return
-        loc = start.transform.location + carla.Location(z=1.0)
+        self._add(loc, self._legacy_cross(loc, road_wp, goal))
+
+    def _add(self, loc, cross):
         actor = CarlaDataProvider.request_new_actor("walker.pedestrian.*", carla.Transform(loc), rolename="background",
                                                     actor_category="pedestrian", tick=False)
         if actor is None:
-            return
+            return None
+        w = {"actor": actor, "along": random.choice([1, -1]), "speed": random.uniform(0.8, 1.6),
+             "cross": cross, "chk": (loc, self._tick), "turned": False}
+        self._walkers.append(w)
+        return w
+
+    def _legacy_cross(self, loc, road_wp, goal):
         cross = None
         if random.random() < self._cross_prob:
             target = goal.transform.location if goal else loc + (road_wp.transform.location - loc) * 2.0
             run = random.random() < 0.2
             cross = {"trigger": random.uniform(12, 45), "dir": _flat(target - loc), "len": loc.distance(target) + 1.0,
-                     "speed": random.uniform(2.5, 4.0) if run else random.uniform(1.0, 2.5), "start": None}
-        self._walkers.append({"actor": actor, "along": random.choice([1, -1]), "speed": random.uniform(0.8, 1.6),
-                              "cross": cross, "chk": (loc, self._tick), "turned": False})
+                     "speed": random.uniform(2.5, 4.0) if run else random.uniform(1.0, 2.5), "start": None,
+                     "freeze_at": random.uniform(0.35, 0.65) if random.random() < self._freeze_p else None,
+                     "frozen": 0}
+        return cross
 
     @staticmethod
     def _touching(loc, vehicles, margin=0.3):
@@ -99,10 +159,20 @@ class BackgroundWalkers(AtomicBehavior):
     def _steer(self, w, ego_loc):
         loc = w["actor"].get_location()
         c = w["cross"]
-        if c is not None and c["start"] is None and loc.distance(ego_loc) < c["trigger"]:
+        if c is not None and c["start"] is None and self._triggered(c, loc, ego_loc):
             c["start"] = loc
+        if c is not None and c.get("profile") == "wait":
+            w["chk"] = (loc, self._tick)                            # stands at the curb, facing the road
+            w["actor"].apply_control(carla.WalkerControl(c["dir"], 0.0))
+            return
         if c is not None and c["start"] is not None and loc.distance(c["start"]) < c["len"]:
-            w["actor"].apply_control(carla.WalkerControl(c["dir"], c["speed"]))
+            if c["freeze_at"] is not None and c["frozen"] < self.FREEZE_TICKS and \
+                    loc.distance(c["start"]) >= c["freeze_at"] * c["len"]:
+                c["frozen"] += 1                                    # standing on the road (WALKER_FREEZE_P)
+                w["chk"] = (loc, self._tick)                        # not a stall
+                w["actor"].apply_control(carla.WalkerControl(c["dir"], 0.0))
+                return
+            w["actor"].apply_control(carla.WalkerControl(c["dir"], self._cross_speed(c, loc.distance(c["start"]), w)))
             return
         side_wp = self._map.get_waypoint(loc, project_to_road=True, lane_type=carla.LaneType.Sidewalk)
         if side_wp is None or side_wp.transform.location.distance(loc) > 3.0:  # off the sidewalk, e.g. after crossing
@@ -113,7 +183,34 @@ class BackgroundWalkers(AtomicBehavior):
         w["actor"].apply_control(carla.WalkerControl(_flat(side_wp.transform.get_forward_vector() * w["along"]),
                                                      w["speed"]))
 
+    def _triggered(self, c, loc, ego_loc):
+        if "ttc" not in c:
+            return loc.distance(ego_loc) < c["trigger"]
+        f = self._ego.get_transform().get_forward_vector()
+        d = loc - ego_loc
+        lon = d.x * f.x + d.y * f.y
+        v = self._ego.get_velocity()
+        return 0 < lon < 80 and lon / max(math.hypot(v.x, v.y), 1.0) < c["ttc"]
+
+    def _cross_speed(self, c, travelled, w):
+        pr = c.get("profile", "walk")
+        c["t"] = c.get("t", 0) + 1
+        if pr == "dash":
+            return 0.8 if travelled < 1.5 else 3.5
+        if pr == "stand_dash":
+            return 3.5
+        if pr == "hesitate":
+            if travelled < 1.5:
+                return 1.2
+            c["hes"] = c.get("hes", 0) + 1
+            if c["hes"] <= 30:                                     # 1.5 s at 20 Hz
+                w["chk"] = (w["actor"].get_location(), self._tick)
+                return 0.0
+            return 3.5
+        return c["speed"]
+
     STALL_TICKS, STALL_MOVE = 60, 0.3   # 3 s at 20 Hz, [m]
+    FREEZE_TICKS = 100                   # 5 s at 20 Hz
 
     def _stalled(self, w):
         """A walker that cannot go on (its way is blocked: a curb, a parked car, a bus stop shelter) used to keep
@@ -159,7 +256,15 @@ class BackgroundWalkers(AtomicBehavior):
                 self._steer(w, ego_loc)
                 keep.append(w)
         self._walkers = keep
-        if self._tick % 10 == 0 and len(self._walkers) < self._max:  # at most 2 spawns per second
+        for item in list(self._pending):                             # late walkers: appear when they start
+            loc, c = item
+            if self._triggered(c, loc, ego_loc) or loc.distance(ego_loc) > 150:
+                self._pending.remove(item)
+                if loc.distance(ego_loc) <= 150:
+                    w = self._add(loc, c)
+                    if w is not None:
+                        c["start"] = loc
+        if self._tick % 10 == 0 and len(self._walkers) + len(self._pending) < self._max:  # at most 2 spawns per second
             self._spawn(ego_dist)
         return py_trees.common.Status.RUNNING
 

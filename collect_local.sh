@@ -35,7 +35,7 @@ until ss -ltn | grep -q ":$PORT "; do sleep 2; done
 python "$LEADERBOARD_ROOT/leaderboard/leaderboard_evaluator_local.py" --port=$PORT \
   --traffic-manager-port=$TM --traffic-manager-seed=${TM_SEED:-0} --routes="$ROUTE" --repetitions=1 \
   --track=MAP --checkpoint="$OUT/results/$SCEN/${NUM}_result.json" \
-  --agent="$WORK_DIR/carla_garage/data_agent.py" --agent-config="$ROUTE" --debug=0 --resume=1 --timeout=600 \
+  --agent="${AGENT:-$WORK_DIR/carla_garage/data_agent.py}" --agent-config="$ROUTE" --debug=0 --resume=1 --timeout=600 \
   2>&1 | tee -a "$OUT/slurm/run_files/logs/qsub_out${NUM}.log"  # dataset.py reads this path
 
 # Batch files (several <route>s): split the batch log into the per-route logs dataset.py looks up

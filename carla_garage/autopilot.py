@@ -453,8 +453,13 @@ class AutoPilot(autonomous_agent_local.AutonomousAgent):
     driven = self._waypoint_planner.route_index / self.config.points_per_meter
     if driven >= self._random_speed_limit_until:
       self._random_speed_limit_until = driven + np.random.uniform(150.0, 300.0)
-      self._random_speed_limit = None if np.random.rand() < 0.3 else \
-          np.random.choice([20, 30, 40, 50, 60, 70, 80, 90, 100, 120]) / 3.6
+      p30 = os.environ.get("SPEED_LIMIT_P30")       # ours (snu_v4): this share at 30 km/h (the deploy limit) instead of
+      if p30 is not None:                           # the map limit, the rest from the whole list
+        self._random_speed_limit = 30 / 3.6 if np.random.rand() < float(p30) else \
+            np.random.choice([20, 30, 40, 50, 60, 70, 80, 90, 100, 120]) / 3.6
+      else:
+        self._random_speed_limit = None if np.random.rand() < 0.3 else \
+            np.random.choice([20, 30, 40, 50, 60, 70, 80, 90, 100, 120]) / 3.6
     return true_limit if self._random_speed_limit is None else self._random_speed_limit
 
   def _manage_route_obstacle_scenarios(self, target_speed, ego_speed, route_waypoints, list_vehicles, route_points):

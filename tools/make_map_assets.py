@@ -3,6 +3,7 @@
   carla_garage/speed_limits/<map>_speed_limits.npy        speed limit map {"speed_limits" km/h, "locations"}
 
   python tools/make_map_assets.py --port 2000 [--speed_limit 50]
+  python tools/make_map_assets.py --xodr <map.xodr> --name <out name>   (no server)
 
 The speed limit file uses one constant value: our SNU map has no speed-limit signs. Original PlanT 2.0 only knows the
 categories 50/80/100/120 km/h (50 is the lowest it can be told); continuous-speed models also take e.g. 30.
@@ -28,12 +29,17 @@ def main():
     ap.add_argument("--port", type=int, default=2000)
     ap.add_argument("--pixels_per_meter", type=float, default=2.0)
     ap.add_argument("--speed_limit", type=float, default=50.0, help="km/h, used everywhere (map has no signs)")
+    ap.add_argument("--xodr", default="", help="build from this OpenDRIVE file instead of a running server")
+    ap.add_argument("--name", default="", help="output name (default: the map's name)")
     args = ap.parse_args()
 
-    client = carla.Client("127.0.0.1", args.port)
-    client.set_timeout(600)
-    carla_map = client.get_world().get_map()
-    name = carla_map.name.split("/")[-1]
+    if args.xodr:
+        carla_map = carla.Map(args.name or "map", open(args.xodr).read())
+    else:
+        client = carla.Client("127.0.0.1", args.port)
+        client.set_timeout(600)
+        carla_map = client.get_world().get_map()
+    name = args.name or carla_map.name.split("/")[-1]
 
     masks = MapImage.draw_map_image(carla_map, args.pixels_per_meter)
     h5_path = GARAGE / "birds_eye_view" / "maps_2ppm_cv" / f"{name}.h5"
