@@ -7,7 +7,7 @@ Each walker follows its sidewalk; with probability WALKER_CROSS_PROB it starts c
 opposite sidewalk once the ego is 12-45 m away (jaywalking; the short trigger distances are the sudden ones),
 20% of the crossers run. Ours (2026-12-01, team test 5): with WALKER_FREEZE_P a crosser stops 5 s on the road
 35-65 % of the way across, then goes on.
-WALKER_EVAL=1 (ours, 2026-12-01, the snu_taxi_eval pedestrian set): crossers start when the ego is 1.5-6 s away
+WALKER_EVAL=1 (ours, 2026-12-01, the snu_taxi_eval pedestrian set): crossers start when the ego is 2.5-6 s away
 (time to reach them at its speed) instead of 12-45 m, with a profile: walk 1.0-1.5 m/s / dash (0.8 m/s, 3.5 m/s from
 1.5 m) / stand_dash (3.5 m/s at once) / hesitate (walk 1.5 m, stand 1.5 s, run 3.5) / wait (stands at the curb, never
 crosses); 15 % appear only when they start (from between parked cars); and with p 0.4 a walker is placed at a real
@@ -112,7 +112,7 @@ class BackgroundWalkers(AtomicBehavior):
             if target is None:
                 target = goal.transform.location if goal else loc + (road_wp.transform.location - loc) * 2.0
             prof, v = self._profile()
-            cross = {"ttc": random.uniform(1.5, 6.0), "dir": _flat(target - loc), "len": loc.distance(target) + 1.0,
+            cross = {"ttc": random.uniform(2.5, 6.0), "dir": _flat(target - loc), "len": loc.distance(target) + 1.0,
                      "speed": v, "profile": prof, "start": None, "t": 0,
                      "freeze_at": random.uniform(0.35, 0.65) if random.random() < self._freeze_p else None, "frozen": 0}
             if prof != "wait" and real is None and random.random() < 0.15:     # appears when it starts

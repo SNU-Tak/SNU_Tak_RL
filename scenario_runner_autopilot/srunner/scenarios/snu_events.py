@@ -1,17 +1,18 @@
 """SNU test-scenario events for data collection (ours, 2026-12-01): the variant families of the team's final validation
 set (SNU-Tak/snu_taxi_eval), at random places along the route and, when the route passes one, at the real bus stops /
 junctions, with parameters drawn from ranges around the eval values (not the eval configs themselves).
-SNU_EVENTS=1 turns it on; SNU_EVENT_W "onc,lead,bus,jct" weights (default 1,1.2,1.2,1).
+SNU_EVENTS=1 turns it on; SNU_EVENT_W "onc,lead,bus,jct" weights (default 1,1.2,1.0,1).
 
 One event at a time, the next 50-150 m of ego progress after the previous ended. Scripted actors follow a fixed path
 at a fixed speed (pure pursuit steering + set_target_velocity, like the eval director) and never react to the ego:
   onc  (straight D1)  oncoming car 60-100 m ahead on the opposite lane, 4-8 m/s, body 0-1.5 m over the centre line
-  lead (D2/D3/D4, J2) the background car ahead in the ego lane (or a new one 15-40 m ahead): brakes at 2-4 m/s^2 and
-       stands 2-6 s then goes / stands 20-120 s / crawls at 1.4-2 m/s
+  lead (D2/D3/D4, J2) a new car 15-40 m ahead in the ego lane, moving at 4-7 m/s (else the background car ahead):
+       brakes at 2-4 m/s^2 and
+       stands 2-6 s then goes / stands 20-60 s / crawls at 1.4-2 m/s
   bus  (A/B/D, Bonc, C/opp) at a real stop on the route ahead (p 0.6 when there is one) or anywhere: A in the bay
        0-1 m into the lane, stays; B stopped in the lane, goes at 6 m/s after 10-30 s; D in the bay, pulls out
        (1 m/s^2 to 6 m/s) when the ego is 2.5-6 s from it. B + p 0.3 an oncoming car passing the bus 3-6 s before the
-       ego, + p 0.2 a car standing on the opposite lane next to the bus (no way to pass: wait and follow)
+       ego, + p 0.1 a car standing on the opposite lane next to the bus (no way to pass: wait and follow)
   jct  (J1)            at the next junction 30-120 m ahead: a car from another entry lane whose path crosses / merges
        into the ego's, 3-6 m/s, reaching the conflict point dt in [-3, 3] s from the ego
 Pedestrians (crosswalk / jaywalk profiles) are background_walkers'.
@@ -98,7 +99,7 @@ class SnuEvents(AtomicBehavior):
         for a, b in zip(route[:-1], route[1:]):
             self._accum.append(self._accum[-1] + a[0].location.distance(b[0].location))
         self._tm_port = CarlaDataProvider.get_traffic_manager_port()
-        self._w = [float(x) for x in os.environ.get("SNU_EVENT_W", "1,1.2,1.2,1").split(",")]
+        self._w = [float(x) for x in os.environ.get("SNU_EVENT_W", "1,1.2,1.0,1").split(",")]
         self._kinds = ["onc", "lead", "bus", "jct"]
         self._ri, self._tick = 0, 0
         self._next_at = random.uniform(30.0, 80.0)
@@ -174,27 +175,27 @@ class SnuEvents(AtomicBehavior):
             yaw = abs((veh.get_transform().rotation.yaw - ego_tf.rotation.yaw + 180) % 360 - 180)
             if 10 < lon < 50 and abs(lat) < 1.5 and yaw < 30 and (best is None or lon < best[0]):
                 best = (lon, veh)
-        spawned = []
-        if best is None:
-            i = self._route_idx(ego_s, random.uniform(15, 40))
-            if i is None or self._route[i].is_junction:
-                return None
+        # own car first: borrowed background cars are removed by BackgroundActivity's BG_STUCK_S once they stand
+        spawned, veh = [], None
+        i = self._route_idx(ego_s, random.uniform(15, 40))
+        if i is not None and not self._route[i].is_junction:
             veh = self._spawn("vehicle.tesla.model3", self._route[i].transform)
-            if veh is None:
-                return None
+        if veh is not None:
             spawned, v0 = [veh], random.uniform(4.0, 7.0)
-        else:
+        elif best is not None:
             veh = best[1]
             veh.set_autopilot(False, self._tm_port)
             vv = veh.get_velocity()
             v0 = max(math.hypot(vv.x, vv.y), 3.0)
+        else:
+            return None
         veh.apply_control(carla.VehicleControl(hand_brake=False))
         f = Follower(veh, lane_path(self._map.get_waypoint(veh.get_location()), 400))
-        f.v = v0 if not spawned else 0.0
+        f.v = v0                                                              # a moving lead from the first tick
         mode = random.choices(["brake", "stand", "crawl"], weights=[0.4, 0.3, 0.3])[0]
         st = {"phase": "go", "t": 0, "brake_after": random.randint(1 * HZ, 4 * HZ)}
         dec = random.uniform(2.0, 4.0) if mode == "brake" else 2.0
-        hold = random.uniform(2, 6) * HZ if mode == "brake" else random.uniform(20, 120) * HZ
+        hold = random.uniform(2, 6) * HZ if mode == "brake" else random.uniform(20, 60) * HZ
         v_crawl = random.uniform(1.4, 2.0)
 
         def tick():
@@ -261,7 +262,7 @@ class SnuEvents(AtomicBehavior):
         if variant == "B" and random.random() < 0.3:                          # Bonc
             dt_onc = random.uniform(3.0, 6.0)
             onc = {"dt": dt_onc, "ev": None}
-        elif variant == "B" and random.random() < 0.2 / 0.7:                  # C / opp: the other side blocked
+        elif variant == "B" and random.random() < 0.1 / 0.7:                  # C / opp: the other side blocked (10 %)
             ol = lane_wp.get_left_lane()
             if ol is not None and ol.lane_type == carla.LaneType.Driving and ol.lane_id * lane_wp.lane_id < 0:
                 opp = self._spawn("vehicle.tesla.model3", ol.transform)
