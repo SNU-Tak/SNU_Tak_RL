@@ -28,6 +28,9 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--data", required=True)
 ap.add_argument("--init", required=True, help="plantsim checkpoint to start the actor from (BC or an earlier RL run)")
 ap.add_argument("--ref", default="", help="BC checkpoint for the reference KL (default: --init)")
+ap.add_argument("--resume", action="store_true", help="--init is an RL checkpoint of this run (e.g. after a crash): "
+                "also load its critic (and optimizer if saved), continue the iteration count and the KL schedule, no "
+                "actor freeze / warm-up; log.jsonl is appended. Pass --ref <run>/bc/last.pt")
 ap.add_argument("--out", required=True)
 ap.add_argument("--device", default="cuda")
 # PPO settings follow the grasp / insertion runs (XHandHolidayPolicyFlowCfg in isaaclab3_newton
@@ -124,10 +127,19 @@ if A.ref and A.ref != A.init:                       # e.g. continuing from RL: t
 else:
     agent.set_bc_ref_model(copy.deepcopy(actor))
 
+start = 1
+if A.resume:
+    ck0 = torch.load(A.init, map_location=A.device)
+    critic.load_state_dict(ck0["critic"])
+    if "optimizer" in ck0:
+        agent.optimizer.load_state_dict(ck0["optimizer"])
+    agent._bc_ref_update_step = agent._actor_lr_update_step = ck0["iter"]   # one PPO update per iteration
+    start, A.actor_freeze, A.warmup = ck0["iter"] + 1, 0, 1
+    print(f"resumed at iteration {start} (critic{' + optimizer' if 'optimizer' in ck0 else ''} loaded)")
 obs, info = env.reset()
 logf = open(os.path.join(A.out, "log.jsonl"), "a")
 t0 = time.time()
-for it in range(1, A.iters + 1):
+for it in range(start, A.iters + 1):
     eps = {}
     for _ in range(A.rollouts):
         with torch.inference_mode():
@@ -158,7 +170,8 @@ for it in range(1, A.iters + 1):
         if va_snu:
             rec["eval_snu"] = P.evaluate(actor, bank, cfg, va_snu, project=not A.no_project, chain=not A.no_chain)
             rec["eval_snu_reactive"] = P.evaluate(actor, bank, cfg, va_snu, project=not A.no_project, reactive=True, chain=not A.no_chain)
-        ck = {"actor": actor.model.state_dict(), "critic": critic.state_dict(), "iter": it, "args": vars(A)}
+        ck = {"actor": actor.model.state_dict(), "critic": critic.state_dict(), "optimizer": agent.optimizer.state_dict(),
+              "iter": it, "args": vars(A)}
         torch.save(ck, os.path.join(A.out, f"rl_{it:05d}.pt"))
         torch.save(ck, os.path.join(A.out, "last.pt"))
     logf.write(json.dumps(rec) + "\n")
