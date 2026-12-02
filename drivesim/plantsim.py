@@ -1239,6 +1239,32 @@ def evaluate(actor, bank, cfg, ids, project=True, batch=256, reactive=False, cha
     return {k: float(torch.cat(v).mean()) for k, v in out.items()}
 
 
+def overtake_windows(bank, ids, ego_w=EGO_SIZE[1]):
+    """Windows in ids where the expert drives past a standing vehicle (median speed < 0.5 m/s) that blocked its lane
+    ahead (same direction, 3-30 m ahead, bodies overlapping laterally by > 0.2 m): the overtaking examples BC
+    up-weights (train_bc --pass-weight)."""
+    import numpy as np
+    E, A = bank.ego_log.cpu().numpy(), bank.agents.cpu().numpy()
+    V, S, Ty = bank.agents_valid.cpu().numpy(), bank.agents_size.cpu().numpy(), bank.agents_type.cpu().numpy()
+    out = []
+    for i in ids:
+        for j in np.nonzero((Ty[i] == 0) & (V[i].sum(1) >= 20))[0]:
+            ts = np.nonzero(V[i, j])[0]
+            if np.median(np.hypot(A[i, j, ts, 3], A[i, j, ts, 4])) > 0.5:
+                continue
+            for t in ts[::5]:
+                c, s_ = np.cos(E[i, t, 2]), np.sin(E[i, t, 2])
+                rel = A[i, j, t, :2] - E[i, t, :2]
+                lon, lat = rel @ (c, s_), rel @ (-s_, c)
+                if 3 < lon < 30 and abs(lat) < (S[i, j, 1] + ego_w) / 2 - 0.2 and np.cos(A[i, j, t, 2] - E[i, t, 2]) > 0.7:
+                    if ((E[i, t:, :2] - A[i, j, t, :2]) @ (c, s_) > S[i, j, 0] / 2 + 1.0).any():
+                        out.append(int(i))
+                    break
+            if out and out[-1] == i:
+                break
+    return out
+
+
 def route_split(tokens, val_frac=0.05):
     """Train / val scenario indices, split by CARLA route (windows of one route overlap by 5 s)."""
     import zlib

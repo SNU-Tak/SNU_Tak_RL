@@ -37,6 +37,8 @@ ap.add_argument("--keep-stops", action="store_true", help="keep the 'stopped on 
 ap.add_argument("--hist-drop", type=float, default=0.25, help="fraction of samples with the history blanked (known "
                 "flag 0): against copying its own past action")
 ap.add_argument("--snu-buses", type=float, default=2 / 3, help="share of the still vehicles in SNU windows made bus-sized (deploy scene, plantsim.snu_buses); 0: off")
+ap.add_argument("--pass-weight", type=int, default=1, help="windows where the expert overtakes a standing vehicle "
+                "(plantsim.overtake_windows) appear this many times in the training draw")
 ap.add_argument("--sources", default="plant", choices=("plant", "plant_snu", "all"), help="plant: PlanT 2.0 HF data only; plant_snu: + our SNU map windows")
 A = ap.parse_args()
 os.makedirs(A.out, exist_ok=True)
@@ -60,6 +62,10 @@ with torch.no_grad():                              # how much the stop filter dr
     _o, _u = P.logged_obs(bank, _sc, _t), P.expert_u(bank, _sc, _t, cfg)
     print(f"stopped samples {float((_o[:, 0] < P.STOP_V).float().mean()):.1%}, of them on a clear road (dropped "
           f"unless --keep-stops) {float(P.unexplained_stop(_o, _u, accel_scale=cfg.action.accel_scale).float().mean()):.1%} of all")
+if A.pass_weight > 1:                                # rare overtaking examples (SNU expert: ~3 % of blocked buses)
+    ov = set(P.overtake_windows(bank, tr))
+    print(f"overtaking windows {len(ov)} ({sum(P.is_snu(bank.tokens[i]) for i in ov)} SNU) x{A.pass_weight}")
+    tr = [i for i in tr for _ in range(A.pass_weight if i in ov else 1)]
 tr_t = torch.tensor(tr, device=A.device)
 va_eval = P.moving_ids(bank, va)[:A.eval_num]      # windows where the expert actually drives
 
