@@ -42,6 +42,7 @@ export PLANT2_ROOT=$PWD        # PlanT/lit_train.py만 사용 (PlanT-Flow 인코
 [ASSETS.md](ASSETS.md)의 Drive 링크에서 받아 저장소 루트에서 풉니다.
 - BC부터 학습: `plant2_sim_v3.tar`, `plant2_init.tar`
 - RL만, 또는 평가와 시각화: `plant2_sim_v3.tar`, `plant2_sim_v3_ckpt.tar`
+- **v9 (현재 라운드, PlanT + SNU v3.3)**: `plant2_sim_v9h.tar`, `plant2_init.tar`
 
 ## 실행
 ```bash
@@ -52,6 +53,7 @@ CUDA_VISIBLE_DEVICES="" python test_plantsim.py ../datasets/sim_v3 ../runs/PlanT
 # 2) BC → RL (결과: ../runs/<이름>/{bc,rl})
 ./run_sim_pipeline.sh my_run                          # BC 6만 스텝 + RL 900회
 SKIP_BC=1 ./run_sim_pipeline.sh sim_v3                # 받은 BC(runs/sim_v3/bc/last.pt)에서 RL만
+DATA=../datasets/sim_v9h SOURCES=plant_snu SNU_BUSES=0 ./run_sim_pipeline.sh sim_v9   # v9 라운드와 같은 설정
 
 # 3) 발산 감시 (다른 터미널, 선택)
 ./rl_watchdog.sh ../runs/my_run/rl/log.jsonl 120

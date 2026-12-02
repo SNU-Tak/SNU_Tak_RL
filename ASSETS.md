@@ -6,6 +6,7 @@
 cd plant2                      # 저장소 루트
 tar -xf plant2_sim_v3.tar && tar -xf plant2_init.tar && tar -xf plant2_sim_v3_ckpt.tar
 tar -xf plant2_snu_v2.tar && tar -xf plant2_sim_v4_ckpt.tar
+tar -xf plant2_sim_v9h.tar      # v9 (sim_v9h): 이것과 plant2_init.tar만 있으면 됩니다
 # sim_v4 (PlanT + SNU) = 두 데이터 폴더의 심볼릭 링크 모음
 mkdir -p datasets/sim_v4 && (cd datasets/sim_v4 && ln -sf ../sim_v3/*.npz ../snu_v2_sim/*.npz .)
 ```
@@ -17,6 +18,7 @@ mkdir -p datasets/sim_v4 && (cd datasets/sim_v4 && ln -sf ../sim_v3/*.npz ../snu
 | `plant2_sim_v3_ckpt.tar` | 311 MB | `runs/sim_v3/{bc,rl,rl8,videos}` | BC 6만 스텝, 라운드 7 RL 900, 라운드 8 RL 700, 로그, 영상 | RL, 평가, 시각화 | [Drive](https://drive.google.com/file/d/1xKJFxd--twLm1jKWnr9cQj53OFmslmEC/view?usp=sharing) |
 | `plant2_snu_v2.tar` | 223 MB | `datasets/snu_v2_sim/` | SNU 캠퍼스 시나리오 창 6,140개 (snu_eng_upper v2, 254경로) | sim_v4 학습, SNU 평가 | TODO |
 | `plant2_sim_v4_ckpt.tar` | 308 MB | `runs/sim_v4/{bc,rl}`, `runs/sim_v3/rl12` | **라운드 13 RL 450 (현재 최고)**, 라운드 13 BC, 라운드 12 RL 600, 로그 | RL, 평가, 배포 | [Drive](https://drive.google.com/file/d/1FKUvJZMz7pszQjcsL28p5PqJoSaKlyvb/view?usp=sharing) |
+| `plant2_sim_v9h.tar` | 868 MB | `datasets/sim_v9h/` | **v9 학습 데이터**: PlanT 창 + SNU 캠퍼스 창(맵 v3.3, 샘플링 플래너 + 배포 제어 체인, 순항 20 km/h, 이벤트) + 어려운 장면, 학습에 쓰는 25,803개만 (심볼릭 링크 풀림) | v9 BC, RL, 평가 | DRIVE_LINK_SIM_V9H |
 
 ## Drive에 올리지 않는 것 (공개 원본에서 받기)
 - PlanT 2.0 학습 데이터 (15 GB, `sim_v3`를 다시 만들 때만 필요):

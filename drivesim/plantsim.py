@@ -1285,6 +1285,7 @@ def select_tokens(data_dir, sources="plant", limit=0):
     # by route folder: walkers_v1 also has an "Accident" folder, not only "batches"
     if sources in ("plant", "plant_snu"):
         ours = {os.path.basename(d) for d in glob.glob(os.path.join(HERE, "..", "datasets", "walkers_v1", "data", "*", "*"))}
-        assert ours, "walkers_v1 route folders not found"
+        # a packed dataset (tools/pack_train_data.sh) holds only the selected windows and a PACKED marker
+        assert ours or os.path.exists(os.path.join(data_dir, "PACKED")), "walkers_v1 route folders not found"
         toks = [t for t in toks if t.split("__")[1] not in ours and (sources == "plant_snu" or not is_snu(t))]
     return toks[:limit] if limit else toks
