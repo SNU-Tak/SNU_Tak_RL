@@ -1,15 +1,17 @@
 #!/bin/bash
 # v9 round on the GPU: wait until the GPU is free (< 2 GB used), BC from scratch + RL on sim_v9h (unit plant2-sim-v9),
 # RL early stop on the SNU eval mean (500 / 200, as run_round_chain.py). Writes "v9 done: <verdict>" to runs/v9_chain.log.
+# Env: RUN (sim_v9), SKIP_BC=1 (RL from runs/$RUN/bc/last.pt)
 cd "$(dirname "$0")/../drivesim"
+RUN=${RUN:-sim_v9}
 PY=$HOME/miniconda3/envs/plant2/bin/python
 L=../runs/v9_chain.log
 log() { echo "$(date '+%F %T') $*" >> $L; }
 until [ "$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1)" -lt 2000 ]; do sleep 30; done
-log "GPU free, starting plant2-sim-v9"
+log "GPU free, starting plant2-sim-v9 ($RUN, SKIP_BC=${SKIP_BC:-})"
 systemctl --user reset-failed plant2-sim-v9 2>/dev/null
 systemd-run --user --unit plant2-sim-v9 -p MemoryMax=30G -p WorkingDirectory=$PWD \
   --setenv=PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True /bin/bash -c \
-  "DATA=../datasets/sim_v9h SOURCES=plant_snu SNU_BUSES=0 PY=$PY ./run_sim_pipeline.sh sim_v9 >> ../runs/sim_v9.pipeline.log 2>&1"
-until [ -f ../runs/sim_v9/rl/log.jsonl ] || ! systemctl --user is-active -q plant2-sim-v9; do sleep 30; done
-log "v9 done: $($PY rl_early_stop.py ../runs/sim_v9/rl/log.jsonl plant2-sim-v9 500 200 snu)"
+  "DATA=../datasets/sim_v9h SOURCES=plant_snu SNU_BUSES=0 SKIP_BC=${SKIP_BC:-} PY=$PY ./run_sim_pipeline.sh $RUN >> ../runs/$RUN.pipeline.log 2>&1"
+until [ -f ../runs/$RUN/rl/log.jsonl ] || ! systemctl --user is-active -q plant2-sim-v9; do sleep 30; done
+log "v9 done ($RUN): $($PY rl_early_stop.py ../runs/$RUN/rl/log.jsonl plant2-sim-v9 500 200 snu)"
