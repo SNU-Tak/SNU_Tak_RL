@@ -207,7 +207,7 @@ OVER_MARGIN, OVER_HOLD, W_OVER = 3 / 3.6, 3.0, 0.02
 # or a walker in the corridor within BLOCK_DIST m for BLOCK_WAIT s opens PASS_T s in which touching a solid marking
 # scores Q_CROSS_PASS instead of Q_CROSS: a short pass through the oncoming lane, after waiting a little.
 SLOW_FRAC, SLOW_HOLD, W_SLOW = 0.5, 5.0, 0.01
-BLOCK_DIST, BLOCK_V, BLOCK_WAIT, PASS_T, Q_CROSS_PASS = 30.0, 1.5, 3.0, 10.0, 0.9   # BLOCK_V 1.0 -> 1.5 (12-01): a
+BLOCK_DIST, BLOCK_V, BLOCK_WAIT, PASS_T, Q_CROSS_PASS = 30.0, 1.5, 2.0, 10.0, 0.9   # BLOCK_WAIT 3 -> 2 s (user 12-02); BLOCK_V 1.0 -> 1.5 (12-01): a
 # 5 km/h crawler (BRAKE_CRAWL, team test 2) blocks the way like a stopped car instead of counting as a queue
 # corridor lateral margin beyond body overlap (user 2026-11-27: a bus 2.84 m off the route, 0.29 m clear of the ego's
 # body, counted as "ahead" with the old 0.3 m margin; vehicles now count only on real overlap, walkers keep 0.3 m)
