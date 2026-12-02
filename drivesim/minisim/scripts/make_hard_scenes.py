@@ -53,6 +53,29 @@ PASS_ROOM = 3.0                      # drivable width needed beyond the ego's la
 BUS_GO_P, BUS_GO_ACC, BUS_GO_MERGE = 0.4, 1.2, 4.0
 PARK_GAP = 1.5                       # m between parked cars / the bus
 ONC_P, ONC_INTRUDE, ONC_SPEED = 0.5, (0.0, 0.5, 1.0, 1.5), (5.0, 10.0)
+# Physically avoidable scenes only (user 2026-12-02): an oncoming car leaves the ego >= EGO_W + 2 PASS_MARGIN beside it;
+# a crossing car / walker either misses the expert's path or shows up early enough to stop for it (REACT_S, BRAKE_A).
+EGO_L, EGO_W, PASS_MARGIN, REACT_S, BRAKE_A = 3.63, 1.90, 0.2, 0.3, 7.0
+REJECT = {}
+
+
+def avoidable(E, A, V, half):
+    """Crossing agent A (T x 5, valid V, half size) vs the expert E: the expert's own path clears it, or the ego can
+    stop before the conflict point from when A appears."""
+    ts = np.nonzero(V)[0]
+    if not len(ts):
+        return True
+    D = np.linalg.norm(E[:, None, :2] - A[None, ts, :2], axis=-1)        # expert step x agent step
+    same = D[ts, np.arange(len(ts))]
+    if same.min() > EGO_L / 2 + half + 0.3:
+        return True                                                        # the expert passes clear of it
+    te = int(np.unravel_index(D.argmin(), D.shape)[0])                     # expert step at the conflict point
+    ta = int(ts[0])
+    if te <= ta:
+        return False                                                       # appears when the ego is already there
+    s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(E[:, :2], axis=0), axis=1))]
+    v = float(E[ta, 3])
+    return s[te] - s[ta] - (EGO_L / 2 + half + 0.5) >= v * REACT_S + v * v / (2 * BRAKE_A)
 
 
 def drivable(d, px, py):
@@ -180,6 +203,11 @@ def onc_scene(d, rng, dt=0.1):
     tr[:, 3], tr[:, 4] = u * np.cos(tr[:, 2]), u * np.sin(tr[:, 2])
     if valid.sum() < 20 or valid[0] and np.hypot(*(tr[0, :2] - E[0, :2])) < 8.0:
         return None
+    meet = np.arange(max(0, i0 - 20), min(len(r), i0 + 20))                # +-10 m around the meeting point
+    inner = r[meet] + sgn * nrm[meet] * (LANE_HALF - p)                    # the car's edge on the ego's side
+    if min(edge_dist(d, q, -sgn * n_) for q, n_ in zip(inner, nrm[meet])) < EGO_W + 2 * PASS_MARGIN:
+        REJECT["onc"] = REJECT.get("onc", 0) + 1
+        return None
     return add_agent(d, tr, valid, CAR, 0), f"+onc{p:.1f}"
 
 
@@ -209,6 +237,9 @@ def cross_scene(d, rng, dt=0.1):
         nv = np.zeros(T, bool)
         new[ok], nv[ok] = ag[j, src[ok]], va[j, src[ok]]
         if nv[0] and np.hypot(*(new[0, :2] - E[0, :2])) < 8.0:
+            continue
+        if not avoidable(E, new, nv, float(np.hypot(*d["agents_size"][j])) / 2):
+            REJECT["cross"] = REJECT.get("cross", 0) + 1
             continue
         d = dict(d)
         d["agents"], d["agents_valid"] = ag.copy(), va.copy()
@@ -255,6 +286,9 @@ def xcar_scene(d, rng, dt=0.1):
     tr[:, 2], tr[:, 3], tr[:, 4] = np.arctan2(head[1], head[0]), u * head[0], u * head[1]
     if valid.sum() < 15 or valid[0] and np.hypot(*(tr[0, :2] - E[0, :2])) < 8.0:
         return None
+    if not avoidable(E, tr, valid, float(np.hypot(*CAR)) / 2):
+        REJECT["xcar"] = REJECT.get("xcar", 0) + 1
+        return None
     return add_agent(d, tr, valid, CAR, 0), f"+xcar{off:+.1f}", te
 
 
@@ -291,6 +325,9 @@ def walk_scene(d, rng, dt=0.1, te=None):
     pos = E[te, :2] + (side * q)[:, None] * n
     if ok[0] and np.hypot(*(pos[0] - E[0, :2])) < 8.0 or ok.sum() < 20:
         return None
+    if not avoidable(E, np.c_[pos, np.zeros((T, 3))], ok, WALKER / 2):
+        REJECT["walk"] = REJECT.get("walk", 0) + 1
+        return None
     w = np.zeros((1, T, 5), np.float32)
     head = -side * n
     w[0, :, :2], w[0, :, 2] = pos, np.arctan2(head[1], head[0])
@@ -311,6 +348,7 @@ def work(args):
     tok = d["meta"]["token"]
     snu = "snu_eng_upper" in tok.split("__")[1]
     made = []
+    REJECT.clear()
 
     def keep(res, kind, base=tok):
         if res:
@@ -335,7 +373,7 @@ def work(args):
             w = walk_scene(x[0], rng, te=int(np.clip(x[2] + rng.integers(-10, 11), 20, d["ego"].shape[0] - 21)))
             if w:
                 keep(w, "mix", tok + x[1])
-    return made
+    return made + [f"rejected_{k}" for k, v in REJECT.items() for _ in range(v)]   # not avoidable (counted by main)
 
 
 CROSS_P = 0.25
@@ -368,7 +406,7 @@ def main():
     with ProcessPoolExecutor(A.workers, initializer=_set_p, initargs=(A.cross_p,)) as ex:
         for n, made in enumerate(ex.map(work, jobs, chunksize=64)):
             for k in made:
-                counts[k] += 1
+                counts[k] = counts.get(k, 0) + 1
             if (n + 1) % 2000 == 0:
                 print(f"  {n + 1}/{len(jobs)} {counts}", flush=True)
     print(f"{len(files)} windows linked, new: {counts}")

@@ -70,6 +70,10 @@ ap.add_argument("--snu-buses", type=float, default=2 / 3, help="share of the sti
 ap.add_argument("--snu-limit-kmh", type=float, default=0.0, help="RL pool: SNU windows with this speed limit only (deploy runs rl_speed_limit_kmh 30); 0: all")
 ap.add_argument("--sources", default="plant", choices=("plant", "plant_snu", "all"), help="plant: PlanT 2.0 HF data only; plant_snu: + our SNU map windows")
 ap.add_argument("--eval-every", type=int, default=50)
+ap.add_argument("--intrude-curriculum", type=int, default=0, help="iterations over which the largest '+onc' / '+bus' "
+                "intrusion p allowed in the training pool rises from 0.5 to 2.0 m (make_hard_scenes; 0: all from the start)")
+ap.add_argument("--pass-weight", type=int, default=1, help="'+bus' / '+busgo' windows (a bus to overtake) appear this many "
+                "times in the training pool")
 ap.add_argument("--eval-num", type=int, default=0, help="first N moving validation windows (0: all)")
 A = ap.parse_args()
 os.makedirs(A.out, exist_ok=True)
@@ -92,7 +96,12 @@ va_snu = [i for i in va if P.is_snu(bank.tokens[i])]  # SNU windows: own eval, s
 va = [i for i in va if not P.is_snu(bank.tokens[i])]
 env = P.PlantEnv(bank, cfg, num_envs=A.envs, project=not A.no_project, randomize=not A.no_randomize,
                  reactive_frac=A.reactive_frac, rest_frac=A.rest_frac, chain=not A.no_chain)
+tr = [i for i in tr for _ in range(A.pass_weight if "+bus" in bank.tokens[i] else 1)]   # overtaking share up
 env.pool = torch.tensor(tr, device=env.device)
+import re  # noqa: E402
+tr_p = torch.tensor([float(m.group(1)) if (m := re.search(r"\+(?:onc|busgo|bus)([0-9.]+)", bank.tokens[i])) else 0.0
+                     for i in tr], device=env.device)          # intrusion of the oncoming car / bus (0 for the rest)
+pool_all, p_max = env.pool, None
 print(f"{bank}  train {len(tr)}  val {len(va)}  val SNU {len(va_snu)}  envs {A.envs}")
 
 actor = P.make_actor(A.device, A.init, std_init=A.std)
@@ -154,13 +163,18 @@ for it in range(start, A.iters + 1):
         for k, v in info.get("episodes", {}).items():
             if k not in ("env_index", "scenario"):
                 eps.setdefault(k, []).append(v.float().cpu())
+    if A.intrude_curriculum:                          # easy -> hard: more intrusion only as training goes on
+        pm = round(min(2.0, 0.5 + 1.5 * (it - 1) / A.intrude_curriculum) * 2) / 2   # 0.5 m steps
+        if pm != p_max:
+            p_max, env.pool = pm, pool_all[tr_p <= pm + 1e-6]
+            print(f"iteration {it}: pool intrusion <= {pm} m ({len(env.pool)} windows)", flush=True)
     lr_now = 0.0 if it <= A.actor_freeze else A.lr * min(1.0, (it - A.actor_freeze) / max(1, A.warmup))
     agent.optimizer.param_groups[0]["lr"] = lr_now   # group 0 = actor
     try:
         stats = agent.update()
     except AttributeError:          # PolicyFlow: every minibatch KL-skipped -> its stats are left as floats
         stats = {"Loss/all_minibatches_skipped": 1.0}
-    rec = {"iter": it, "min": round((time.time() - t0) / 60, 1),
+    rec = {"iter": it, "min": round((time.time() - t0) / 60, 1), **({"pool_intrude_max": p_max} if p_max is not None else {}),
            **{f"ep/{k}": float(torch.cat(v).mean()) for k, v in eps.items()},
            **{k: (float(v) if torch.is_tensor(v) or isinstance(v, (int, float)) else v) for k, v in stats.items()}}
     if it % A.eval_every == 0 or it == A.iters:
