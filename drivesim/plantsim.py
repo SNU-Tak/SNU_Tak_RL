@@ -52,6 +52,8 @@ reports/training/REWARD_AND_SCORE.md):
   pass window (ours): a stopped object or a walker in the corridor within BLOCK_DIST m for BLOCK_WAIT s (not a queue:
      QUEUE_LAT / QUEUE_GAP, user 12-02) opens PASS_T s
      in which cross_lane scores Q_CROSS_PASS (0.9) instead of 0.4: pass a stopped bus through the oncoming lane.
+  idle (ours, 12-02): - W_IDLE once stopped IDLE_HOLD s with the corridor clear (nothing within BLOCK_DIST), before the goal.
+  avoid clearance (ours, 12-02): while avoiding / passing, centerline is free up to the object's side + ego half + AVOID_CLEAR.
   restart (ours, 2026-11-27): - W_RESTART once stopped for RESTART_HOLD s with a vehicle ahead (within BLOCK_DIST)
      that moves away (> RESTART_V) or stands farther than RESTART_GAP: close up / follow the queue.
   avoid (ours, 2026-11-27): a vehicle within AVOID_DIST in the body corridor but outside the projection's core band
@@ -222,6 +224,12 @@ CORE_HALF, AVOID_DIST = 0.5, 20.0
 # a vehicle ahead within BLOCK_DIST that moves away (> RESTART_V) or stands farther than RESTART_GAP (queue not closed
 # up), no walker in the way -> after RESTART_HOLD s, W_RESTART per decision (the slow penalty skips queues: "follow")
 RESTART_V, RESTART_GAP, RESTART_HOLD, W_RESTART = 0.5, 8.0, 1.0, 0.01
+# idle (user 12-02): stopped (< 0.3 m/s) with nothing in the corridor within BLOCK_DIST, before the goal, for IDLE_HOLD s:
+# W_IDLE per decision (the policy stopped 20 m before a bus it could pass, and waited)
+IDLE_HOLD, W_IDLE = 2.0, 0.02
+# avoid clearance (user 12-02): while steering around an object the centerline term is free only up to its side +
+# half the ego + AVOID_CLEAR m; further out it scores as usual (RL swung up to 3 m out and got stuck on the far side)
+AVOID_CLEAR = 0.5
 COMFORT = dict(a_min=-4.05, a_max=2.4, lat=4.89, jerk=4.13, jerk_mag=8.37, yaw_rate=0.95, yaw_acc=1.93)
 Q_COMFORT, STICKY_COMFORT = 0.5, 0.75
 TTC_HORIZON, TTC_DT, TTC_MIN, STICKY_TTC = 3.0, 0.1, 0.95, 0.5
@@ -662,7 +670,22 @@ def _idm_tables(bank):
     S = torch.cummax(S, -1).values.contiguous()
     v = torch.hypot(ag[..., 3], ag[..., 4]) * va
     movable = (bank.agents_type == 0) & (v.amax(-1) > 0.5)        # vehicles that move in the log
-    bank._idm = dict(S=S, v=v, pos=pos, yaw=yaw, movable=movable)
+    # an agent that never moves in the log (parked car, bus at a stop) is a leader for agent j only if j's logged path
+    # runs into it (user 12-02: IDM cars stopped behind a curb bus they drove past in the log, a fake queue)
+    static = va.any(-1) & (v.amax(-1) <= 0.5)
+    hits = torch.zeros(ag.shape[0], ag.shape[1], ag.shape[1], dtype=torch.bool, device=ag.device)
+    L, W = bank.agents_size[..., 0], bank.agents_size[..., 1]
+    for a in range(0, ag.shape[0], 32):                           # chunks: (s, j, c, T)
+        sl = slice(a, a + 32)
+        cx, cy, cyaw = pos[sl, :, 0, 0], pos[sl, :, 0, 1], yaw[sl, :, 0]     # static: any frame
+        dx = pos[sl, :, None, :, 0] - cx[:, None, :, None]
+        dy = pos[sl, :, None, :, 1] - cy[:, None, :, None]
+        c, si = torch.cos(cyaw)[:, None, :, None], torch.sin(cyaw)[:, None, :, None]
+        lx, ly = dx * c + dy * si, -dx * si + dy * c
+        over = (lx.abs() < ((L[sl, :, None] + L[sl, None, :]) / 2)[..., None]) & \
+            (ly.abs() < ((W[sl, :, None] + W[sl, None, :]) / 2 - 0.1)[..., None]) & va[sl, :, None, :]
+        hits[sl] = over.any(-1)
+    bank._idm = dict(S=S, v=v, pos=pos, yaw=yaw, movable=movable, static=static, hits=hits)
     return bank._idm
 
 
@@ -712,6 +735,7 @@ class PlantEnv(VecEnv):
         self.u_a_min = CHAIN["a_min"] / cfg.action.accel_scale if chain else -1.0   # full brake -11 < the -8 action
         self.slow_t, self.block_t, self.pass_t = f(), f(), f()  # slow penalty / blocked / pass window timers [s]
         self.restart_t = f()                                  # stopped while the queue ahead moves / is far [s]
+        self.idle_t, self.allow_lat = f(), f()                # stopped on a clear road [s]; free |lat| while avoiding [m]
         self.avoid = torch.zeros(n, dtype=torch.bool, device=dev)   # set by _pass_state each decision
         self.released, self.brk_cand, self.brk_on, self.brk_stay = nb(A), nb(A), nb(A), nb(A)
         self.brk_crawl = nb(A)
@@ -764,6 +788,7 @@ class PlantEnv(VecEnv):
         self.launch_t[env_idx] = 0.0
         self.slow_t[env_idx], self.block_t[env_idx], self.pass_t[env_idx] = 0.0, 0.0, 0.0
         self.restart_t[env_idx] = 0.0
+        self.idle_t[env_idx], self.allow_lat[env_idx] = 0.0, 0.0
         for v_ in self.last_q.values():                       # the critic's q terms: fresh episode
             v_[env_idx] = 1.0
         if hasattr(self, "last_raw"):
@@ -892,6 +917,9 @@ class PlantEnv(VecEnv):
         not_self = ~torch.eye(A, A + 1, dtype=torch.bool, device=dev)[None]
         lead = cok[:, None] & not_self & same_way & (lx > 0) & (lx < P["look"]) & \
             (ly.abs() < (b.agents_size[sc, :, 1, None] + cw[:, None]) / 2 + 0.3)
+        st = torch.cat([tab["static"][sc], torch.zeros_like(av[:, :1])], 1)[:, None]            # (B, 1, A+1)
+        hit = torch.cat([tab["hits"][sc], torch.ones_like(av[:, :, None])], 2)                  # (B, A, A+1)
+        lead &= ~st | hit                         # a static object counts only if the logged path runs into it
         gap = torch.where(lead, lx - (b.agents_size[sc, :, 0, None] + cl[:, None]) / 2, torch.full_like(lx, 1e3))
         g, k = gap.min(-1)
         vlead = (cv[:, None] * torch.cos(rel)).gather(-1, k[..., None])[..., 0]
@@ -1076,6 +1104,12 @@ class PlantEnv(VecEnv):
         (gap, _), _, (k, vlead), (ja, side, ok) = corridor(self, full=True)
         (gcore, _), _, _ = corridor(self, core=True)
         self.avoid = (gap < AVOID_DIST) & (gcore > gap + 0.5)          # nearest object clips only our side
+        aw_k = self.bank.agents_size[self.sc].gather(1, k[:, None, None].expand(-1, 1, 2))[:, 0, 1]
+        side_k = side.gather(1, k[:, None])[:, 0]
+        need = (side_k.abs() - (aw_k + self.bank.ego_size[self.sc, 1]) / 2 - AVOID_CLEAR).abs()   # |lat| just clear of it
+        # kept while passing (the object leaves the ego's corridor once it is alongside), reset on a clear lane
+        self.allow_lat = torch.where(self.avoid, torch.maximum(self.allow_lat, need),
+                                     torch.where(self.pass_t > 0, self.allow_lat, torch.zeros_like(self.allow_lat)))
         near = gap < BLOCK_DIST
         typ = self.bank.agents_type[self.sc].gather(1, k[:, None])[:, 0]
         follow = near & (typ == 0) & (vlead > BLOCK_V)                     # a moving vehicle ahead: a queue
@@ -1095,10 +1129,12 @@ class PlantEnv(VecEnv):
         v_ref = SLOW_FRAC * target_speed(self.bank, self.sc)
         slow = (self.v < v_ref) & ~follow & ~self.goal
         self.slow_t = torch.where(slow, self.slow_t + dt, torch.zeros_like(self.slow_t))
+        idle = (self.v < 0.3) & ~near & ~self.goal
+        self.idle_t = torch.where(idle, self.idle_t + dt, torch.zeros_like(self.idle_t))
         stuck = (self.v < 0.3) & near & (typ == 0) & ((vlead > RESTART_V) | (gap > RESTART_GAP)) & ~self.goal
         self.restart_t = torch.where(stuck, self.restart_t + dt, torch.zeros_like(self.restart_t))
         return W_SLOW * ((v_ref - self.v) / v_ref).clamp(0.0, 1.0) * (self.slow_t >= SLOW_HOLD).float() \
-            + W_RESTART * (self.restart_t >= RESTART_HOLD).float()
+            + W_RESTART * (self.restart_t >= RESTART_HOLD).float() + W_IDLE * (self.idle_t >= IDLE_HOLD).float()
 
     def _quality(self, u, v0, yaw0, fault):
         """(1/H) prod_k q_k over the decision just executed; per-term scores kept in self.last_q."""
@@ -1112,7 +1148,10 @@ class PlantEnv(VecEnv):
         q["cross_lane"] = torch.where(cross, q_cross, torch.ones_like(v))
         d = self.lat.abs()                                    # centre_line.py:290-308, 1 while crossing a lane
         q_c = 1.0 - (1.0 - CENTER_MIN) * (d / (d + D_LANE - ew / 2).clamp(min=1e-3)).clamp(0.0, 1.0)
-        q["centerline"] = torch.where(cross | self.avoid, torch.ones_like(v), q_c)
+        d_o = (d - self.allow_lat).clamp(min=0.0)            # beyond what clearing the object needs (AVOID_CLEAR)
+        q_o = 1.0 - (1.0 - CENTER_MIN) * (d_o / (d_o + D_LANE - ew / 2).clamp(min=1e-3)).clamp(0.0, 1.0)
+        free = cross | self.avoid
+        q["centerline"] = torch.where(free & (self.allow_lat > 0), q_o, torch.where(free, torch.ones_like(v), q_c))
         # curb (center_line.py:269-287): the box grown by 0.7 m has a perimeter point off the drivable area
         bx, by = box_points(self.x, self.y, self.yaw, el + 2 * CURB_MARGIN, ew + 2 * CURB_MARGIN, 9, 5, edge_only=True)
         near_curb = ~drivable_at(b, sc, bx, by).all(-1)
