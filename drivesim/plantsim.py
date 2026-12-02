@@ -49,7 +49,8 @@ reports/training/REWARD_AND_SCORE.md):
      (short passes above the limit stay cheap).
   slow (ours, 2026-11-26): - W_SLOW x clamp((v_ref - v) / v_ref, 0, 1), v_ref = SLOW_FRAC x limit, once below v_ref for
      SLOW_HOLD s, before the goal, unless following a moving vehicle (a queue).
-  pass window (ours): a stopped object or a walker in the corridor within BLOCK_DIST m for BLOCK_WAIT s opens PASS_T s
+  pass window (ours): a stopped object or a walker in the corridor within BLOCK_DIST m for BLOCK_WAIT s (not a queue:
+     QUEUE_LAT / QUEUE_GAP, user 12-02) opens PASS_T s
      in which cross_lane scores Q_CROSS_PASS (0.9) instead of 0.4: pass a stopped bus through the oncoming lane.
   restart (ours, 2026-11-27): - W_RESTART once stopped for RESTART_HOLD s with a vehicle ahead (within BLOCK_DIST)
      that moves away (> RESTART_V) or stands farther than RESTART_GAP: close up / follow the queue.
@@ -212,6 +213,7 @@ BLOCK_DIST, BLOCK_V, BLOCK_WAIT, PASS_T, Q_CROSS_PASS = 30.0, 1.5, 2.0, 10.0, 0.
 # corridor lateral margin beyond body overlap (user 2026-11-27: a bus 2.84 m off the route, 0.29 m clear of the ego's
 # body, counted as "ahead" with the old 0.3 m margin; vehicles now count only on real overlap, walkers keep 0.3 m)
 CORR_MARGIN_VEH, CORR_MARGIN_PED = 0.0, 0.3
+QUEUE_LAT, QUEUE_GAP = 0.3, 10.0       # a queue: stopped car within 0.3 m of the route centre (SNU queues: |lat| p50 0.10, p75 0.24 m) + another one <= 10 m ahead; any more offset = an obstacle to pass (user 12-02)
 # safety projection (user 2026-11-27): brakes only for vehicles reaching the ego's central CORE_HALF band (a car that
 # only clips the ego's side is the policy's to steer around); AVOID_DIST: a vehicle in the body corridor but not the
 # core within this distance releases the centreline term, so moving sideways to clear it costs nothing
@@ -1071,13 +1073,21 @@ class PlantEnv(VecEnv):
 
     def _pass_state(self):
         """Update the slow / blocked / pass timers after a decision; returns the slow penalty (see SLOW_FRAC)."""
-        (gap, _), _, (k, vlead) = corridor(self)
+        (gap, _), _, (k, vlead), (ja, side, ok) = corridor(self, full=True)
         (gcore, _), _, _ = corridor(self, core=True)
         self.avoid = (gap < AVOID_DIST) & (gcore > gap + 0.5)          # nearest object clips only our side
         near = gap < BLOCK_DIST
         typ = self.bank.agents_type[self.sc].gather(1, k[:, None])[:, 0]
         follow = near & (typ == 0) & (vlead > BLOCK_V)                     # a moving vehicle ahead: a queue
-        blocked = near & ((vlead.abs() <= BLOCK_V) | (typ == 1))           # stopped object, or a walker in our path
+        # a queue (user 12-02): the stopped car sits in the lane centre and another car stands in the lane centre
+        # within QUEUE_GAP m ahead of it -> traffic, not an obstacle: no pass window. A bus / parked cars sit toward
+        # the curb (centre >= 1 m off the route), a lone broken-down car has nobody ahead: both still open it.
+        veh = ok & (self.bank.agents_type[self.sc] == 0)
+        centred = veh & (side.abs() < QUEUE_LAT)
+        jk = ja.gather(1, k[:, None])
+        ahead_of = (ja > jk) & (ja <= jk + QUEUE_GAP) & (torch.arange(ja.shape[1], device=ja.device)[None] != k[:, None])
+        queue = centred.gather(1, k[:, None])[:, 0] & (centred & ahead_of).any(1)
+        blocked = near & ((vlead.abs() <= BLOCK_V) | (typ == 1)) & ~queue  # stopped object, or a walker in our path
         dt = DECISION * self.cfg.dt
         self.block_t = torch.where(blocked, self.block_t + dt, torch.zeros_like(self.block_t))
         self.pass_t = torch.where(self.block_t >= BLOCK_WAIT, torch.full_like(self.pass_t, PASS_T),
@@ -1131,7 +1141,7 @@ class PlantEnv(VecEnv):
         return torch.stack(list(q.values())).prod(0) / self.H
 
 
-def corridor(env, ahead=60, core=False):
+def corridor(env, ahead=60, core=False, full=False):
     """Nearest object in the ego's corridor ALONG THE ROUTE (a straight corridor caught oncoming traffic in
     curves and braked for it): (gap [m], closing speed [m/s]), and the nearest pedestrian's surface distance [m]."""
     b, sc = env.bank, env.sc
@@ -1170,6 +1180,8 @@ def corridor(env, ahead=60, core=False):
     closing = (env.v - vlead) * (g < 1e3).float()
     wd = torch.where(ok & ped, torch.hypot(ag[..., 0] - env.x[:, None], ag[..., 1] - env.y[:, None]) - (el + al) / 2,
                      torch.full_like(gap, 1e3)).min(1).values
+    if full:                                    # + per agent: (route index ahead, lateral from the route, valid)
+        return (g, closing), wd, (k[:, 0], vlead), (j, side, ok)
     return (g, closing), wd, (k[:, 0], vlead)
 
 

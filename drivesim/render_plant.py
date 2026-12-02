@@ -37,9 +37,9 @@ def corners(x, y, yaw, L, W):
 
 
 @torch.no_grad()
-def rollout(actor, bank, cfg, ids, reactive):
+def rollout(actor, bank, cfg, ids, reactive, chain=False):
     """Deterministic episodes from the logged start; per decision: ego, agents, flags. Returns list per scenario."""
-    env = P.PlantEnv(bank, cfg, num_envs=len(ids), project=True, reactive_frac=1.0 if reactive else 0.0)
+    env = P.PlantEnv(bank, cfg, num_envs=len(ids), project=True, reactive_frac=1.0 if reactive else 0.0, chain=chain)
     obs, _ = env.reset(torch.as_tensor(ids))
     n = len(ids)
     rec = [dict(ego=[], ag=[], av=[], v=[], hit=None, why="") for _ in range(n)]
@@ -84,6 +84,12 @@ def render(bank, i, recs, names, out, title):
     asz = bank.agents_size[i].cpu().numpy()
     aty = bank.agents_type[i].cpu().numpy()
     log = bank.ego_log[i].cpu().numpy()
+    bev = getattr(p, "bev", None)                     # scenario.bev_classes: 3 solid marking, 4 white broken
+    mark = None
+    if bev is not None and bev.shape == drv.shape:
+        mark = np.zeros((H, W, 4), np.float32)
+        mark[bev == 3] = (0.85, 0.55, 0.0, 1.0)           # solid (centre line / edge): orange
+        mark[bev == 4] = (0.25, 0.25, 0.25, 1.0)          # white broken: dark grey
     T = max(len(r["ego"]) for r in recs)
     fig, axs = plt.subplots(1, len(recs), figsize=(6.4 * len(recs), 5.2), dpi=100)
     axs = np.atleast_1d(axs)
@@ -94,6 +100,8 @@ def render(bank, i, recs, names, out, title):
             k = min(f, len(r["ego"]) - 1)
             ex, ey, eyaw = r["ego"][k]
             ax.imshow(np.where(drv, 0.93, 0.72), cmap="gray", vmin=0, vmax=1, origin="lower", extent=ext)
+            if mark is not None:                          # lane markings as the policy's BEV sees them
+                ax.imshow(mark, origin="lower", extent=ext, interpolation="nearest", zorder=0.5)
             ax.plot(route[:, 0], route[:, 1], color="#9a9a9a", lw=2.5, alpha=0.8, zorder=1)
             ax.plot(*r["goal"], marker="*", ms=16, color="#f6c90e", mec="k", zorder=5)
             ag, av = r["ag"][k], r["av"][k]
@@ -133,6 +141,7 @@ def main():
     ap.add_argument("--ckpt", action="append", required=True, help="name=path (first and last are compared)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--reactive", type=int, default=1)
+    ap.add_argument("--chain", type=int, default=1, help="deploy control chain (as the RL eval)")
     ap.add_argument("--tokens", nargs="*", default=None, help="render these scenario tokens instead of auto-picking")
     ap.add_argument("--sources", default="plant", choices=("plant", "plant_snu", "all"))
     ap.add_argument("--subset", default="all", choices=("all", "plant", "snu"), help="auto-pick among these windows only")
@@ -150,7 +159,7 @@ def main():
     for spec in A.ckpt:
         name, path = spec.split("=", 1)
         names.append(name)
-        recs.append(rollout(P.make_actor("cpu", path), bank, cfg, ids, bool(A.reactive)))
+        recs.append(rollout(P.make_actor("cpu", path), bank, cfg, ids, bool(A.reactive), bool(A.chain)))
         bad = sum(1 for r in recs[-1] if r["why"])
         print(f"{name}: {bad} / {len(ids)} episodes failed", flush=True)
     picks = {}
