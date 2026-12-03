@@ -22,6 +22,13 @@ mkdir -p datasets/sim_v4 && (cd datasets/sim_v4 && ln -sf ../sim_v3/*.npz ../snu
 
 `plant2_sim_v9h.tar` sha256: `ca2599f9e521b5318712f74b01c17fb2b4b4062b2adead110469320e7a83856f` (`sha256sum plant2_sim_v9h.tar`로 확인)
 
+### v9 RL 체크포인트 (현재 최고)
+| 파일 | 크기 | 받을 경로 | 내용 | Drive 링크 |
+|---|---|---|---|---|
+| `rl_00550.pt` | 213 MB | `runs/sim_v10d/rl/rl_00550.pt` | v9 라운드 RL 550 iter (sim_v10d: BC 40k 시작, sim_v10h, 침범 커리큘럼, 버스 x3, IDM 정지물체 수정, 회피 횡방향 제한, idle 벌점). SNU 평가 평균 0.670 (replay 0.655 / reactive 0.685), PlanT 0.698 / 0.775, SNU at-fault 0.12 | [Drive](https://drive.google.com/file/d/1O2ajb82LRsheLbE3nvAGCiOrFdwlC1HI/view?usp=sharing) |
+
+`rl_00550.pt` sha256: `09b5abf01f8ee39819c1812d8bc7daada4435eb03fcb2bdcfd22cff66481915c`. 받은 파일은 `runs/sim_v10d/rl/`에 두면 됩니다 (zip/tar 아님). 평가: `python eval_compare.py --code . --ckpt ../runs/sim_v10d/rl/rl_00550.pt --data ../datasets/sim_v10h --chain on`
+
 ## Drive에 올리지 않는 것 (공개 원본에서 받기)
 - PlanT 2.0 학습 데이터 (15 GB, `sim_v3`를 다시 만들 때만 필요):
   https://huggingface.co/datasets/SimonGer/PlanT2_Dataset → `datasets/PlanT_2_dataset/`에 압축 해제.
