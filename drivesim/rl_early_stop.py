@@ -12,9 +12,9 @@ import time
 KS = ("eval", "eval_reactive", "eval_snu", "eval_snu_reactive")
 
 
-def verdict(L, min_it=500, pat=150, ks=KS):
+def verdict(L, min_it=500, pat=150, ks=KS, from_it=0):
     ev = [(d["iter"], sum(d[k]["score"] for k in ks if k in d) / max(1, sum(k in d for k in ks))) for d in L
-          if any(k in d for k in ks)]
+          if any(k in d for k in ks) and d["iter"] >= from_it]     # from_it: ignore evals before (curriculum)
     v = [d.get("Loss/value_loss", 0) for d in L[-3:]]
     k = [d.get("Loss/kl", 0) for d in L[-5:]]
     if len(v) == 3 and min(v) > 1.0:
@@ -46,10 +46,12 @@ if __name__ == "__main__":
         assert verdict([mk(i, 0.8 + 0.001 * min(i, 100)) for i in range(50, 401, 50)]) is None   # before min_it
         assert verdict([{"iter": i, "Loss/value_loss": 2.0} for i in range(3)]).startswith("VALUE")
         assert verdict([mk(i, 0.8 + 0.001 * min(i, 500)) for i in range(50, 701, 50)], 500, 200, KS[2:]).startswith("PLATEAU at iter 700")
+        assert verdict([mk(i, 0.9 if i == 100 else 0.5 + 0.0002 * i) for i in range(50, 701, 50)], 500, 200, KS, 250) is None
         print("selftest ok")
         sys.exit()
     log, unit = sys.argv[1], sys.argv[2]
     min_it = int(sys.argv[3]) if len(sys.argv) > 3 else 500
+    from_it = int(sys.argv[6]) if len(sys.argv) > 6 else 0
     pat = int(sys.argv[4]) if len(sys.argv) > 4 else 150
     ks = KS[2:] if len(sys.argv) > 5 and sys.argv[5] == "snu" else KS
     while True:
@@ -58,7 +60,7 @@ if __name__ == "__main__":
                                  capture_output=True, text=True).stdout.strip()
             print("UNIT_ENDED", res)
             break
-        r = verdict(read(log), min_it, pat, ks) if os.path.exists(log) else None
+        r = verdict(read(log), min_it, pat, ks, from_it) if os.path.exists(log) else None
         if r:
             subprocess.run(["systemctl", "--user", "stop", unit])
             print("STOPPED", r)

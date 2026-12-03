@@ -158,6 +158,7 @@ def main():
     ap.add_argument("--reactive", type=int, default=1)
     ap.add_argument("--chain", type=int, default=1, help="deploy control chain (as the RL eval)")
     ap.add_argument("--goal-end", type=int, default=0, help="goal at the window's last logged pose (longer videos)")
+    ap.add_argument("--empty", type=int, default=0, help="remove every other agent (empty road: lane following only)")
     ap.add_argument("--tokens", nargs="*", default=None, help="render these scenario tokens instead of auto-picking")
     ap.add_argument("--sources", default="plant", choices=("plant", "plant_snu", "all"))
     ap.add_argument("--subset", default="all", choices=("all", "plant", "snu"), help="auto-pick among these windows only")
@@ -168,6 +169,8 @@ def main():
     _, va = P.route_split(toks)
     bank = load_subset(A.data, [toks[i] for i in va], cfg, verbose=False)
     P.use_ego_size(bank)
+    if A.empty:
+        bank.agents_valid[:] = False
     ids = P.moving_ids(bank, range(bank.S)) if not A.tokens else [bank.tokens.index(t) for t in A.tokens]
     if A.subset != "all" and not A.tokens:
         ids = [i for i in ids if P.is_snu(bank.tokens[i]) == (A.subset == "snu")]
