@@ -1,7 +1,7 @@
 #!/bin/bash
 # v9 round on the GPU: wait until the GPU is free (< 2 GB used), BC from scratch + RL on sim_v9h (unit plant2-sim-v9),
 # RL early stop on the SNU eval mean (500 / 200, as run_round_chain.py). Writes "v9 done: <verdict>" to runs/v9_chain.log.
-# Env: RESUME=rl_XXXXX.pt (continue runs/$RUN/rl from that checkpoint: train_rl --resume), RUN (sim_v9), DATA (../datasets/sim_v9h), SKIP_BC=1 (RL from runs/$RUN/bc/last.pt), BC_ARGS / RL_ARGS (extra train_bc / train_rl args)
+# Env: RESUME=rl_XXXXX.pt (continue runs/$RUN/rl from that checkpoint: train_rl --resume), RUN (sim_v9), DATA (../datasets/sim_v9h), SKIP_BC=1 (RL from runs/$RUN/bc/last.pt), BC_ARGS / RL_ARGS (extra train_bc / train_rl args), ES_MIN / ES_PAT (early stop, 500 / 200)
 cd "$(dirname "$0")/../drivesim"
 RUN=${RUN:-sim_v9}
 PY=$HOME/miniconda3/envs/plant2/bin/python
@@ -20,4 +20,4 @@ fi
 systemd-run --user --unit plant2-sim-v9 -p MemoryMax=30G -p WorkingDirectory=$PWD \
   --setenv=PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True /bin/bash -c "$CMD"
 until [ -f ../runs/$RUN/rl/log.jsonl ] || ! systemctl --user is-active -q plant2-sim-v9; do sleep 30; done
-log "v9 done ($RUN): $($PY rl_early_stop.py ../runs/$RUN/rl/log.jsonl plant2-sim-v9 500 200 snu)"
+log "v9 done ($RUN): $($PY rl_early_stop.py ../runs/$RUN/rl/log.jsonl plant2-sim-v9 ${ES_MIN:-500} ${ES_PAT:-200} snu)"
