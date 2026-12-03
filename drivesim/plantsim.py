@@ -1096,6 +1096,10 @@ class PlantEnv(VecEnv):
             ep["return"] = self.ret[idx].clone()
             ep["reactive"] = self.reactive[idx].float()
             info["episodes"] = ep
+            if getattr(self, "keep_final", False):         # render_plant: the state the episode ended in
+                ag, av = self.agent_state()
+                ep["final_ego"] = torch.stack([self.x, self.y, self.yaw, self.v], 1)[idx]
+                ep["final_ag"], ep["final_av"] = ag[idx], av[idx]
             self._place(idx, self._sample(int(idx.numel())))
         return self._obs_dict(), r, terminated, info
 

@@ -37,10 +37,19 @@ def corners(x, y, yaw, L, W):
 
 
 @torch.no_grad()
-def rollout(actor, bank, cfg, ids, reactive, chain=False):
+def rollout(actor, bank, cfg, ids, reactive, chain=False, goal_end=False):
     """Deterministic episodes from the logged start; per decision: ego, agents, flags. Returns list per scenario."""
     env = P.PlantEnv(bank, cfg, num_envs=len(ids), project=True, reactive_frac=1.0 if reactive else 0.0, chain=chain)
     obs, _ = env.reset(torch.as_tensor(ids))
+    env.keep_final = True                                 # draw the state the episode ended in (the contact)
+    if goal_end:                                          # goal = the window's last logged pose: the whole 15 s
+        sc, T = env.sc, bank.T - 1
+        env.goal_xy[:] = bank.ego_log[sc, T, :2]
+        env.goal_s[:] = bank.ego_s[sc, T]
+        env.goal_d0[:] = (env.goal_s - env.s).clamp(min=5.0)
+        env.phi[:] = -((env.goal_s - env.s).clamp(min=0.0) / env.goal_d0)
+        env.goal[:] = False
+        obs = env._obs_dict()
     n = len(ids)
     rec = [dict(ego=[], ag=[], av=[], v=[], hit=None, why="") for _ in range(n)]
     alive = np.ones(n, bool)
@@ -66,6 +75,12 @@ def rollout(actor, bank, cfg, ids, reactive, chain=False):
                     rec[k]["why"] = ("at-fault collision" if snap_k[1] else "collision" if snap_k[0]
                                      else "off-road" if snap_k[2] else "")
                     rec[k]["score"] = float(e["score"][j])
+                    if "final_ego" in e:                  # the last frame = the end state, not 0.2 s before it
+                        fe = e["final_ego"][j]
+                        rec[k]["ego"].append([float(fe[0]), float(fe[1]), float(fe[2])])
+                        rec[k]["v"].append(float(fe[3]))
+                        rec[k]["ag"].append(e["final_ag"][j].numpy().copy())
+                        rec[k]["av"].append(e["final_av"][j].numpy().copy())
                     alive[k] = False
         snap()
     for k in range(n):
@@ -142,6 +157,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--reactive", type=int, default=1)
     ap.add_argument("--chain", type=int, default=1, help="deploy control chain (as the RL eval)")
+    ap.add_argument("--goal-end", type=int, default=0, help="goal at the window's last logged pose (longer videos)")
     ap.add_argument("--tokens", nargs="*", default=None, help="render these scenario tokens instead of auto-picking")
     ap.add_argument("--sources", default="plant", choices=("plant", "plant_snu", "all"))
     ap.add_argument("--subset", default="all", choices=("all", "plant", "snu"), help="auto-pick among these windows only")
@@ -159,7 +175,7 @@ def main():
     for spec in A.ckpt:
         name, path = spec.split("=", 1)
         names.append(name)
-        recs.append(rollout(P.make_actor("cpu", path), bank, cfg, ids, bool(A.reactive), bool(A.chain)))
+        recs.append(rollout(P.make_actor("cpu", path), bank, cfg, ids, bool(A.reactive), bool(A.chain), bool(A.goal_end)))
         bad = sum(1 for r in recs[-1] if r["why"])
         print(f"{name}: {bad} / {len(ids)} episodes failed", flush=True)
     picks = {}
