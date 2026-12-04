@@ -174,8 +174,11 @@ class RouteScenario(BasicScenario):
         stops kept free). Env PARKED_OCC "lo,hi": the slot occupancy, drawn once per route; unset / 0 = off."""
         import xml.etree.ElementTree as ET
         lo, hi = (float(x) for x in os.environ.get("PARKED_OCC", "0,0").split(","))
-        if ego_clear is None:   # a bay start sits between parked cars, as the eval's *d (car 10 m ahead, 1.5 m behind)
-            ego_clear = 6.0 if getattr(self.config, "ego_start", None) else 10.0
+        bay = bool(getattr(self.config, "ego_start", None))
+        if ego_clear is None:   # a bay start sits between parked cars as in the eval's *d: a 10 m gap ahead, 1.5 m behind
+            ego_clear = 5.5 if bay else 10.0                    # centre distance behind (1.5 m gap + half lengths)
+        bay_ahead = 14.5                                        # centre distance ahead (10 m gap + half lengths)
+        ego_fwd = ego_vehicle.get_transform().get_forward_vector()
         rng = CarlaDataProvider.get_random_seed()
         occ = rng.uniform(lo, hi)
         if occ <= 0:
@@ -206,7 +209,10 @@ class RouteScenario(BasicScenario):
                         if wp is None or rng.uniform() >= occ:
                             continue
                         loc = wp.transform.location
-                        if (loc.distance(ego_loc) < ego_clear or min(loc.distance(p) for p in pts) > max_distance
+                        ahead = (loc.x - ego_loc.x) * ego_fwd.x + (loc.y - ego_loc.y) * ego_fwd.y
+                        if (loc.distance(ego_loc) < ego_clear or (bay and 0.0 < ahead < bay_ahead
+                                                                  and loc.distance(ego_loc) < bay_ahead)
+                                or min(loc.distance(p) for p in pts) > max_distance
                                 or any(loc.distance(q) < stop_margin + slot / 2 for q in stops)):
                             continue
                         tf = carla.Transform(loc + carla.Location(z=0.05), wp.transform.rotation)
