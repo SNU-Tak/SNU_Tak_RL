@@ -311,8 +311,15 @@ def extract_route(args):
         ego, actors, plan = read_route(route_dir)
         # an expert that never left its start (12-04: bay starts boxed in by parked cars, AgentBlocked at 0 %)
         # would only teach standing still: drop the whole route
-        if np.linalg.norm(np.diff(ego[:, :2], axis=0), axis=1).sum() < 5.0:
+        step = np.linalg.norm(np.diff(ego[:, :2], axis=0), axis=1)
+        if step.sum() < 5.0:
             return name, {"_": "expert never moved"}
+        # a route that ended standing (AgentBlocked after a bus / an oncoming car among parked rows, 12-05): keep
+        # 5 s of the final stop, not the minutes until the evaluator gave up
+        last = int(np.nonzero(step > 0.02)[0][-1]) + 1
+        keep = last + 5 * SRC_HZ + 1
+        if keep < len(ego):
+            ego, actors, plan = ego[:keep], actors[:keep], plan[:keep]
         res = {}
         for f0 in range(0, len(ego) - WIN, stride):
             token = f"{os.path.basename(os.path.dirname(route_dir))}__{name}__{f0:04d}"
