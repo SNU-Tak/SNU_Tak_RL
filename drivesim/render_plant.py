@@ -39,6 +39,7 @@ def corners(x, y, yaw, L, W):
 @torch.no_grad()
 def rollout(actor, bank, cfg, ids, reactive, chain=False, goal_end=False):
     """Deterministic episodes from the logged start; per decision: ego, agents, flags. Returns list per scenario."""
+    actor.eval()                                          # no dropout: same as P.evaluate
     env = P.PlantEnv(bank, cfg, num_envs=len(ids), project=True, reactive_frac=1.0 if reactive else 0.0, chain=chain)
     obs, _ = env.reset(torch.as_tensor(ids))
     env.keep_final = True                                 # draw the state the episode ended in (the contact)
