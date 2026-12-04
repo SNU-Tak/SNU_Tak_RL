@@ -148,6 +148,10 @@ class RouteScenario(BasicScenario):
         """Spawn the ego vehicle at the first waypoint of the route"""
         elevate_transform = self.route[0][0]
         elevate_transform.location.z += 0.5
+        start = getattr(self.config, 'ego_start', None)   # ours: a bay start (route attribute ego_start="x,y,z,yaw")
+        if start:
+            x, y, z, yaw = (float(v) for v in start.split(','))
+            elevate_transform = carla.Transform(carla.Location(x=x, y=y, z=z + 0.5), carla.Rotation(yaw=yaw))
 
         ego_vehicle = CarlaDataProvider.request_new_actor(os.environ.get('EGO_BLUEPRINT', 'vehicle.lincoln.mkz_2020'),  # ours: EGO_BLUEPRINT
                                                           elevate_transform,
@@ -164,12 +168,14 @@ class RouteScenario(BasicScenario):
         return ego_vehicle
 
     def _park_on_parking_lanes(self, ego_vehicle, slot=6.5, max_distance=100, route_step=10, stop_margin=10.0,
-                               ego_clear=10.0):
+                               ego_clear=None):
         """Ours (SNU recollection): real parked vehicles (physics off) on the OpenDRIVE parking lanes near the route, as
         the deploy scene has them (carla_snu_taxi_project spawn_parked_vehicles.py: a 6.5 m slot pitch, cars only, bus
         stops kept free). Env PARKED_OCC "lo,hi": the slot occupancy, drawn once per route; unset / 0 = off."""
         import xml.etree.ElementTree as ET
         lo, hi = (float(x) for x in os.environ.get("PARKED_OCC", "0,0").split(","))
+        if ego_clear is None:   # a bay start sits between parked cars, as the eval's *d (car 10 m ahead, 1.5 m behind)
+            ego_clear = 6.0 if getattr(self.config, "ego_start", None) else 10.0
         rng = CarlaDataProvider.get_random_seed()
         occ = rng.uniform(lo, hi)
         if occ <= 0:

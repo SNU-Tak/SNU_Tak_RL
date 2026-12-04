@@ -113,6 +113,9 @@ class RouteParser(object):
             route_config.town = route.attrib['town']
             route_config.name = "RouteScenario_{}".format(route_id)
             route_config.weather = RouteParser.parse_weather(route)
+            # ours (2026-12-04): optional ego spawn pose 'x,y,z,yaw_deg' (e.g. a parking-lane bay start); the route
+            # keypoints still begin on the driving lane next to it
+            route_config.ego_start = route.attrib.get('ego_start')
 
             # The list of carla.Location that serve as keypoints on this route
             positions = []

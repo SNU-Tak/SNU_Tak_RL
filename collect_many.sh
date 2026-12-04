@@ -46,14 +46,15 @@ EOF
 run_pass() {
   todo > "$OUT/todo.txt"
   echo "$(date '+%F %T') pass $1: $(wc -l < "$OUT/todo.txt") routes to collect" | tee -a "$OUT/collect.log"
-  # each parallel slot owns a fixed port block (no collisions between concurrent CARLA servers)
+  # each parallel slot owns a fixed port block (no collisions between concurrent CARLA servers);
+  # PORT_BASE (default 600) separates two collect_many runs on one machine
   xargs -a "$OUT/todo.txt" -P "$JOBS" -I{} --process-slot-var=SLOT sh -c '
     SPEED_LIMIT_MODE=${SPEED_LIMIT_MODE:-random} \
     BACKGROUND_WALKERS=${BACKGROUND_WALKERS:-0,4,6,8,10,12} \
     WALKER_CROSS_PROB=${WALKER_CROSS_PROB:-0.2,0.3,0.4,0.5,0.6} \
     TM_SEED=$(shuf -n1 -i 0-100000) \
     systemd-run --user --scope --quiet -p MemoryMax=$JOB_MEM -p MemorySwapMax=0 \
-      nice -n 19 "$0" "$1" $((600 + SLOT * 10)) "$OUT" > /dev/null 2>&1 || echo "route failed: $1" >> "$OUT/collect.log"
+      nice -n 19 "$0" "$1" $((${PORT_BASE:-600} + SLOT * 10)) "$OUT" > /dev/null 2>&1 || echo "route failed: $1" >> "$OUT/collect.log"
   ' "$WORK_DIR/collect_local.sh" {}
 }
 run_pass 1

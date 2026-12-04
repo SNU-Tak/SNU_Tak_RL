@@ -169,7 +169,12 @@ CRITIC_OBS_DIM = OBS_DIM + PRIV_DIM
 # v_max (limit x 1.2) the car coasts between ~9.6 and 10.1 (model: holds 10); low-speed (< 2 m/s) braking on 4-15 deg
 # grades errs +-0.2 m/s per decision (grade feedforward fades below 2 m/s; sim is flat).
 CHAIN = dict(a_min=-11.0, a_max=3.2, tau=0.07, launch_dead=0.25, hold_v=0.05, k_gain_slow=0.965, k_slow_v=6.0,
-             hard_brake=-5.0, tau_hard=0.15, tau_k=0.05)
+             hard_brake=-5.0, tau_hard=0.15, tau_k=0.05, fresh_k=0.79)
+# Fresh spawn (12-04, from the 11-30 measure_launch.py numbers above): a car just spawned (gear 0 -> 1) first moves
+# 4.2 / 1.75 / 0.95 / 0.75 / 0.6 s after a constant command a = 0.2 / 0.5 / 1 / 1.5 / 2.2; launch_dead + fresh_k / a
+# fits all five within 0.1 s (a restart after a stop: launch_dead + hold_v / a). Every eval episode and every CARLA
+# collection route starts that way; FRESH_P of the episodes that start at rest get it.
+FRESH_P = 0.5
 V_MAX_FACTOR = 1.2                   # launch, planner:=rl without speed_cap_mps: v_max = speed limit x 1.2 (PlanT windows)
 SPEED_CAP = 11.11                    # snu_taxi_eval speed_cap_mps (40 km/h, every planner; wins over limit x 1.2):
                                      # actuation cuts accel to <= 0 at or above it (SNU windows)
@@ -209,7 +214,7 @@ OVER_MARGIN, OVER_HOLD, W_OVER = 3 / 3.6, 3.0, 0.02
 # to W_SLOW per decision (before the goal), unless following a moving vehicle (a queue is fine). Pass: a stopped object
 # or a walker in the corridor within BLOCK_DIST m for BLOCK_WAIT s opens PASS_T s in which touching a solid marking
 # scores Q_CROSS_PASS instead of Q_CROSS: a short pass through the oncoming lane, after waiting a little.
-SLOW_FRAC, SLOW_HOLD, W_SLOW = 0.5, 5.0, 0.01
+SLOW_FRAC, SLOW_HOLD, W_SLOW = 0.5, 3.0, 0.02   # 12-04: 5 s / 0.01 -> 3 s / 0.02 (eval T_max = 10 km/h average)
 BLOCK_DIST, BLOCK_V, BLOCK_WAIT, PASS_T, Q_CROSS_PASS = 30.0, 1.5, 2.0, 10.0, 0.9   # BLOCK_WAIT 3 -> 2 s (user 12-02); BLOCK_V 1.0 -> 1.5 (12-01): a
 # 5 km/h crawler (BRAKE_CRAWL, team test 2) blocks the way like a stopped car instead of counting as a queue
 # corridor lateral margin beyond body overlap (user 2026-11-27: a bus 2.84 m off the route, 0.29 m clear of the ego's
@@ -226,7 +231,11 @@ CORE_HALF, AVOID_DIST = 0.5, 20.0
 RESTART_V, RESTART_GAP, RESTART_HOLD, W_RESTART = 0.5, 8.0, 1.0, 0.01
 # idle (user 12-02): stopped (< 0.3 m/s) with nothing in the corridor within BLOCK_DIST, before the goal, for IDLE_HOLD s:
 # W_IDLE per decision (the policy stopped 20 m before a bus it could pass, and waited)
-IDLE_HOLD, W_IDLE = 2.0, 0.02
+# lateral acceleration (ours, 12-04): v^2 |kappa| over LAT_A costs up to W_LAT per decision (full at LAT_A + 2). The
+# eval's Bmat OFFROADs were left turns at 27-28 km/h, kappa 0.10-0.145 (6-8 m/s^2) cutting the corner; the comfort
+# gate (4.89) only scales the small quality product.
+LAT_A, W_LAT = 3.0, 0.02
+IDLE_HOLD, W_IDLE = 2.0, 0.05       # 0.02 -> 0.05 (12-04: CARLA eval STALLs beside parked rows)
 # avoid clearance (user 12-02): while steering around an object the centerline term is free only up to its side +
 # half the ego + AVOID_CLEAR m; further out it scores as usual (RL swung up to 3 m out and got stuck on the far side)
 AVOID_CLEAR = 0.5
@@ -731,6 +740,7 @@ class PlantEnv(VecEnv):
         self.hist = torch.zeros(n, HIST_DIM, device=dev)     # layout of hist_from_log
         self.over_t = f()                                     # time over limit + OVER_MARGIN [s]
         self.a_real, self.launch_t = f(), f()                 # deploy chain: realized accel, time waiting at rest
+        self.fresh = torch.zeros(num_envs, dtype=torch.bool, device=self.device)   # fresh-spawn launch pending
         self.k_real = f()                                     # deploy chain: realized curvature (normalised)
         self.u_a_min = CHAIN["a_min"] / cfg.action.accel_scale if chain else -1.0   # full brake -11 < the -8 action
         self.slow_t, self.block_t, self.pass_t = f(), f(), f()  # slow penalty / blocked / pass window timers [s]
@@ -802,6 +812,7 @@ class PlantEnv(VecEnv):
             h[:, -2] = rand(len(ri)) * 5.0                    # stopped for 0-5 s already
             h[:, -1] = 1.0
             self.hist[ri] = h
+        self.fresh[env_idx] = (self.v[env_idx] < CHAIN["hold_v"]) & (rand(k) < FRESH_P)
         A = b.agents.shape[1]
         ar = torch.arange(A, device=dev)[None]
         present = b.agents_valid[sc[:, None], ar, t0[:, None]]              # (k, A)
@@ -1028,13 +1039,15 @@ class PlantEnv(VecEnv):
         a = (u[:, 0] * acs).clamp(max=CHAIN["a_max"])
         a = torch.where(a <= CHAIN["hard_brake"], torch.full_like(a, CHAIN["a_min"]), a)   # stop_request: full brake
         rest = self.v < CHAIN["hold_v"]
-        wait = rest & (a > 0) & (self.launch_t < CHAIN["launch_dead"] + CHAIN["hold_v"] / a.clamp(min=1e-3))
+        k_launch = torch.where(self.fresh, CHAIN["fresh_k"], CHAIN["hold_v"])
+        wait = rest & (a > 0) & (self.launch_t < CHAIN["launch_dead"] + k_launch / a.clamp(min=1e-3))
         self.launch_t = torch.where(rest & (a > 0), self.launch_t + dt, torch.zeros_like(a))
         tau = torch.where(a <= CHAIN["hard_brake"], CHAIN["tau_hard"], CHAIN["tau"])         # full brake builds slower
         lag = self.a_real + (torch.where(wait, torch.zeros_like(a), a) - self.a_real) * (dt / (tau + dt))
         self.a_real = torch.where(rest & (a > 0) & ~wait, a, lag)          # launch: no lag after the dead time
         gain = torch.where(self.v < CHAIN["k_slow_v"], CHAIN["k_gain_slow"], 1.0)
         self.k_real = self.k_real + (u[:, 1] * gain - self.k_real) * (dt / (CHAIN["tau_k"] + dt))   # steering lag
+        self.fresh = self.fresh & rest                                       # gone once the car has moved
         return torch.stack([self.a_real / acs, self.k_real], 1)
 
     def step(self, u):
@@ -1082,6 +1095,8 @@ class PlantEnv(VecEnv):
         over = self.v - self.bank.speed_limit[self.sc] - OVER_MARGIN
         self.over_t = torch.where(over > 0, self.over_t + DECISION * self.cfg.dt, torch.zeros_like(over))
         pen = W_OVER * (over / OVERSPEED_TOL).clamp(0.0, 1.0) * (self.over_t >= OVER_HOLD).float()
+        lat_a = self.v ** 2 * (u_exec[:, 1] * self.cfg.action.curv_scale).abs()
+        pen = pen + W_LAT * ((lat_a - LAT_A) / 2.0).clamp(0.0, 1.0)
         r = torch.where(terminated, h, W_GOAL * pay.float() + soft + shaping - pen - slow_pen)   # hard step: h only
         self.ret += r
         done |= terminated
@@ -1289,6 +1304,10 @@ def evaluate(actor, bank, cfg, ids, project=True, batch=256, reactive=False, cha
                 first = alive[ep["env_index"]]
                 for k in ("score", "at_fault", "offroad", "collision", "progress_ratio", "interventions", "goal"):
                     out.setdefault(k, []).append(ep[k][first].cpu())
+                # strict success (the design doc's / CARLA eval's unit, 12-04): goal reached in the window, no
+                # collision of any kind, no off-road (the off-road judge is the eval's lane test on SNU windows)
+                st = ep["goal"].bool() & ~ep["collision"].bool() & ~ep["offroad"].bool()
+                out.setdefault("strict", []).append(st[first].float().cpu())
                 alive[ep["env_index"][first]] = False
     actor.train()
     return {k: float(torch.cat(v).mean()) for k, v in out.items()}

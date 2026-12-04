@@ -100,6 +100,36 @@ def bev_classes(meta, raster, raster_origin, res):
     return c
 
 
+_LANES = {}
+
+
+def lane_mask(meta, raster, raster_origin, res):
+    """The snu_taxi_eval judge's on-road area (a CARLA Driving / Shoulder / Parking lane or a judge patch) over the
+    scenario raster's pixels, from <H5_DIR>/<town>_lanes.npy (tools/make_lane_mask.py, the h5's pixel grid), or
+    None for a town without one. The judge calls junction pavement between the connecting lanes off-road; the h5
+    drivable mask does not (12-04: corner-cutting a junction was free in training, OFFROAD in the eval)."""
+    town = meta.get("town")
+    path = os.path.join(H5_DIR, f"{town}_lanes.npy") if town else ""
+    if not town or not os.path.exists(path):
+        return None
+    if town not in _LANES:
+        import h5py
+        with h5py.File(os.path.join(H5_DIR, f"{town}.h5"), "r") as f:
+            ppm, (ox, oy) = float(f.attrs["pixels_per_meter"]), f.attrs["world_offset_in_meters"]
+        _LANES[town] = (np.load(path), ppm, ox, oy)
+    m, ppm, ox, oy = _LANES[town]
+    assert abs(ppm * res - 1.0) < 1e-6, (ppm, res)
+    i0 = int(round((raster_origin[0] + meta["origin"][0] - ox) * ppm))
+    j0 = int(round((raster_origin[1] + meta["origin"][1] - oy) * ppm))
+    H, W = raster.shape
+    out = np.zeros((H, W), bool)
+    js, is_ = max(j0, 0), max(i0, 0)
+    je, ie = min(j0 + H, m.shape[0]), min(i0 + W, m.shape[1])
+    if je > js and ie > is_:
+        out[js - j0:je - j0, is_ - i0:ie - i0] = m[js:je, is_:ie]
+    return out
+
+
 class ScenarioProc:
     """One scenario, preprocessed: route frame, expert actions, the logged ego's progress.
 
@@ -131,7 +161,10 @@ class ScenarioProc:
             self.drivable, self.drivable_tol, self.solid, self.bev = roads[key]
         else:
             drv = (self.raster & 3) >= 1
-            self.drivable, self.drivable_tol = drv, dilate(drv, cfg.offroad_tol_px)
+            lanes = lane_mask(self.meta, self.raster, self.raster_origin, self.raster_res)
+            # the off-road judge (bit 1) tests the eval judge's lanes where the town has them (12-04), else the
+            # drivable area; bit 0 (rays, the curb term, walkers) stays the drivable area
+            self.drivable, self.drivable_tol = drv, dilate(lanes if lanes is not None else drv, cfg.offroad_tol_px)
             self.solid = (self.raster & 4) > 0
             self.bev = bev_classes(self.meta, self.raster, self.raster_origin, self.raster_res)
             if roads is not None:

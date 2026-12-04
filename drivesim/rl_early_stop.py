@@ -1,4 +1,4 @@
-"""Stop the RL unit when: past MIN_IT and no new best mean eval score (eval, eval_reactive, eval_snu, eval_snu_reactive)
+"""Stop the RL unit when: past MIN_IT and no new best mean eval strict success (else score; eval, eval_reactive, eval_snu, eval_snu_reactive)
 for PATIENCE iters; value loss > 1 on 3 consecutive iters; KL > 1 on 5 consecutive iters; or the unit ends.
 Prints one verdict line and exits. Defaults from sim_v4 (best @500, longest gap between new bests 150).
 Usage: rl_early_stop.py <log.jsonl> <unit> [min_it 500] [patience 150] [metric all|snu]
@@ -13,7 +13,9 @@ KS = ("eval", "eval_reactive", "eval_snu", "eval_snu_reactive")
 
 
 def verdict(L, min_it=500, pat=150, ks=KS, from_it=0):
-    ev = [(d["iter"], sum(d[k]["score"] for k in ks if k in d) / max(1, sum(k in d for k in ks))) for d in L
+    # strict success when the log has it (12-04: goal reached, no collision, no off-road = the CARLA eval's unit), else score
+    m = lambda e: e.get("strict", e["score"])  # noqa: E731
+    ev = [(d["iter"], sum(m(d[k]) for k in ks if k in d) / max(1, sum(k in d for k in ks))) for d in L
           if any(k in d for k in ks) and d["iter"] >= from_it]     # from_it: ignore evals before (curriculum)
     v = [d.get("Loss/value_loss", 0) for d in L[-3:]]
     k = [d.get("Loss/kl", 0) for d in L[-5:]]
@@ -47,6 +49,8 @@ if __name__ == "__main__":
         assert verdict([{"iter": i, "Loss/value_loss": 2.0} for i in range(3)]).startswith("VALUE")
         assert verdict([mk(i, 0.8 + 0.001 * min(i, 500)) for i in range(50, 701, 50)], 500, 200, KS[2:]).startswith("PLATEAU at iter 700")
         assert verdict([mk(i, 0.9 if i == 100 else 0.5 + 0.0002 * i) for i in range(50, 701, 50)], 500, 200, KS, 250) is None
+        assert verdict([{"iter": i, **{k: {"score": 0.9, "strict": 0.1 + 0.001 * min(i, 300)} for k in KS}}
+                        for i in range(50, 701, 50)], 500, 200).startswith("PLATEAU at iter 700: best mean eval score 0.4000 at iter 300")
         print("selftest ok")
         sys.exit()
     log, unit = sys.argv[1], sys.argv[2]

@@ -24,7 +24,7 @@ for st in steps:
     if not os.path.exists(ck):
         continue
     actor = P.make_actor("cuda", ck)
-    s = [P.evaluate(actor, bank, cfg, ids, project=True, reactive=r, chain=True)["score"] for r in (False, True)]
+    s = [P.evaluate(actor, bank, cfg, ids, project=True, reactive=r, chain=True)["strict"] for r in (False, True)]   # strict success (12-04), was score
     res[st] = sum(s) / 2
     print(f"bc {st}: SNU replay {s[0]:.3f} reactive {s[1]:.3f} mean {res[st]:.3f}", flush=True)
 best = max(res, key=res.get)
