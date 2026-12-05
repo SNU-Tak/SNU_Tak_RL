@@ -17,7 +17,7 @@ if [ -n "$RESUME" ]; then
 else
   CMD="DATA=${DATA:-../datasets/sim_v9h} SOURCES=plant_snu SNU_BUSES=0 SKIP_BC=${SKIP_BC:-} BC_PICK=${BC_PICK:-} BC_ARGS='${BC_ARGS:-}' RL_ARGS='${RL_ARGS:-}' PY=$PY ./run_sim_pipeline.sh $RUN >> ../runs/$RUN.pipeline.log 2>&1"
 fi
-systemd-run --user --unit plant2-sim-v9 -p MemoryMax=30G -p WorkingDirectory=$PWD \
+systemd-run --user --unit plant2-sim-v9 -p MemoryMax=${UNIT_MEM:-30G} -p WorkingDirectory=$PWD \
   --setenv=PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True /bin/bash -c "$CMD"
 until [ -f ../runs/$RUN/rl/log.jsonl ] || ! systemctl --user is-active -q plant2-sim-v9; do sleep 30; done
 log "v9 done ($RUN): $($PY rl_early_stop.py ../runs/$RUN/rl/log.jsonl plant2-sim-v9 ${ES_MIN:-500} ${ES_PAT:-200} snu ${ES_FROM:-0})"

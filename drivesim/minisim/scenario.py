@@ -158,17 +158,20 @@ class ScenarioProc:
         # drivable masks, shared per road
         key = self.meta.get("road_key", self.token)
         if roads is not None and key in roads:
-            self.drivable, self.drivable_tol, self.solid, self.bev = roads[key]
+            self.packed = roads[key]
         else:
             drv = (self.raster & 3) >= 1
             lanes = lane_mask(self.meta, self.raster, self.raster_origin, self.raster_res)
             # the off-road judge (bit 1) tests the eval judge's lanes where the town has them (12-04), else the
             # drivable area; bit 0 (rays, the curb term, walkers) stays the drivable area
-            self.drivable, self.drivable_tol = drv, dilate(lanes if lanes is not None else drv, cfg.offroad_tol_px)
-            self.solid = (self.raster & 4) > 0
-            self.bev = bev_classes(self.meta, self.raster, self.raster_origin, self.raster_res)
+            tol = dilate(lanes if lanes is not None else drv, cfg.offroad_tol_px)
+            bev = bev_classes(self.meta, self.raster, self.raster_origin, self.raster_res)
+            # one uint8 per pixel, the bank's layout (12-05: four separate masks per window were ~5 bytes / pixel and
+            # sim_v12's 76k windows ran out of RAM while loading): bit 0 drivable, 1 with tolerance, 2 solid, 3-5 BEV
+            self.packed = (drv.astype(np.uint8) | (tol.astype(np.uint8) << 1)
+                           | (((self.raster & 4) > 0).astype(np.uint8) << 2) | (bev.astype(np.uint8) << 3))
             if roads is not None:
-                roads[key] = (self.drivable, self.drivable_tol, self.solid, self.bev)
+                roads[key] = self.packed
 
         # route frame, uniformly spaced
         self.route = resample_polyline(d["route"].astype(np.float64), ROUTE_DS).astype(np.float32)
@@ -200,6 +203,13 @@ class ScenarioProc:
         self.ego_lat = lat.astype(np.float32)
         self.s_end = float(self.ego_s[-1])
 
+
+
+    # unpacked views of the packed per-road raster (render_plant, viz)
+    drivable = property(lambda self: (self.packed & 1).astype(bool))
+    drivable_tol = property(lambda self: (self.packed & 2).astype(bool))
+    solid = property(lambda self: (self.packed & 4).astype(bool))
+    bev = property(lambda self: (self.packed >> 3) & 7)
 
 def project_numpy(route, x, y):
     """Project points onto a polyline; returns arclength and signed lateral offset.
