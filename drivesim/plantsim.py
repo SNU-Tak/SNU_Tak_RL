@@ -1039,8 +1039,11 @@ class PlantEnv(VecEnv):
         a = (u[:, 0] * acs).clamp(max=CHAIN["a_max"])
         a = torch.where(a <= CHAIN["hard_brake"], torch.full_like(a, CHAIN["a_min"]), a)   # stop_request: full brake
         rest = self.v < CHAIN["hold_v"]
+        # fresh: the fit holds for a >= 0.2 (measured 0.2 .. 2.2); below it the delay is capped at a = 0.2's 4.2 s
+        # (12-05: uncapped, a 0.01-0.1 command meant 8-80 s at rest and RL learned to sit at the start)
         k_launch = torch.where(self.fresh, CHAIN["fresh_k"], CHAIN["hold_v"])
-        wait = rest & (a > 0) & (self.launch_t < CHAIN["launch_dead"] + k_launch / a.clamp(min=1e-3))
+        a_l = torch.where(self.fresh, a.clamp(min=0.2), a.clamp(min=1e-3))
+        wait = rest & (a > 0) & (self.launch_t < CHAIN["launch_dead"] + k_launch / a_l)
         self.launch_t = torch.where(rest & (a > 0), self.launch_t + dt, torch.zeros_like(a))
         tau = torch.where(a <= CHAIN["hard_brake"], CHAIN["tau_hard"], CHAIN["tau"])         # full brake builds slower
         lag = self.a_real + (torch.where(wait, torch.zeros_like(a), a) - self.a_real) * (dt / (tau + dt))
