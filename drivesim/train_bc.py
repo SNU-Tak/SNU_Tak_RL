@@ -25,6 +25,7 @@ ap.add_argument("--data", required=True)
 ap.add_argument("--init", default="", help="PlanT-Flow Lightning checkpoint (encoder) or a plantsim checkpoint")
 ap.add_argument("--out", required=True)
 ap.add_argument("--device", default="cuda")
+ap.add_argument("--window-stride", type=int, default=0, help="keep windows starting every N source frames (40 = 10 s); 0 = all")
 ap.add_argument("--steps", type=int, default=60000)
 ap.add_argument("--batch", type=int, default=256)
 ap.add_argument("--lr", type=float, default=1e-4, help="encoder; new layers get 3x")
@@ -46,6 +47,8 @@ torch.manual_seed(0)
 
 cfg = SimConfig()
 tokens = [t for t in P.select_tokens(A.data, A.sources, A.limit) if "+" not in t]   # hard scenes: RL only
+if A.window_stride:
+    tokens = [t for t in tokens if P.window_start(t) % A.window_stride == 0]
 t0 = time.time()
 bank = load_subset(A.data, tokens, cfg, device=A.device)
 P.use_ego_size(bank)                               # SNU robotaxi body (4WS, see plantsim.EGO_SIZE)

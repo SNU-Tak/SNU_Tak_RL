@@ -33,6 +33,7 @@ ap.add_argument("--resume", action="store_true", help="--init is an RL checkpoin
                 "actor freeze / warm-up; log.jsonl is appended. Pass --ref <run>/bc/last.pt")
 ap.add_argument("--out", required=True)
 ap.add_argument("--device", default="cuda")
+ap.add_argument("--window-stride", type=int, default=0, help="keep windows starting every N source frames (40 = 10 s); 0 = all")
 # PPO settings follow the grasp / insertion runs (XHandHolidayPolicyFlowCfg in isaaclab3_newton
 # scripts/reinforcement_learning/policyflow/xhand_holiday_models.py + its CLI defaults): no KL-adaptive LR,
 # PPO-EWMA, actor 5e-5, critic 1e-3, 16 minibatches, 1 epoch, BC-reference KL 0.1 decaying over 100 updates.
@@ -81,6 +82,8 @@ torch.manual_seed(0)
 
 cfg = SimConfig()
 tokens = P.select_tokens(A.data, A.sources, A.limit)
+if A.window_stride:                  # 12-05: sim_v12h windows start every 5 s; RL starts anywhere in the
+    tokens = [t for t in tokens if P.window_start(t) % A.window_stride == 0]   # first 7 s, so 10 s is enough (VRAM)
 bank = load_subset(A.data, tokens, cfg, device=A.device)
 P.use_ego_size(bank)                               # SNU robotaxi body (4WS, see plantsim.EGO_SIZE)
 if A.snu_buses > 0:

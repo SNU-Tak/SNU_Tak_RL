@@ -1375,6 +1375,11 @@ def is_snu(token):
     return "snu_eng_upper" in token.split("__")[1]
 
 
+def window_start(tok):
+    """Source frame where the window starts (token "...__0880" or "...__0880+bus..."; 4 Hz source frames)."""
+    return int(tok.split("+")[0].rsplit("__", 1)[1])
+
+
 def select_tokens(data_dir, sources="plant", limit=0):
     """Scenario tokens to load. sources="plant": only windows from the PlanT 2.0 HF dataset (our own walkers_v1
     routes are dropped by route-folder name, SNU windows too); "plant_snu": PlanT + our SNU campus windows;
