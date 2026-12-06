@@ -25,6 +25,8 @@ ap.add_argument("--data", required=True)
 ap.add_argument("--init", default="", help="PlanT-Flow Lightning checkpoint (encoder) or a plantsim checkpoint")
 ap.add_argument("--out", required=True)
 ap.add_argument("--device", default="cuda")
+ap.add_argument("--dagger", nargs="*", default=[], help="dagger_minisim.py sample files (obs, expert label) to mix in")
+ap.add_argument("--dagger-frac", type=float, default=0.3, help="share of each batch drawn from the --dagger samples")
 ap.add_argument("--window-stride", type=int, default=0, help="keep windows starting every N source frames (40 = 10 s); 0 = all")
 ap.add_argument("--steps", type=int, default=60000)
 ap.add_argument("--batch", type=int, default=256)
@@ -70,6 +72,20 @@ if A.pass_weight > 1:                                # rare overtaking examples 
     print(f"overtaking windows {len(ov)} ({sum(P.is_snu(bank.tokens[i]) for i in ov)} SNU) x{A.pass_weight}")
     tr = [i for i in tr for _ in range(A.pass_weight if i in ov else 1)]
 tr_t = torch.tensor(tr, device=A.device)
+dg_obs = dg_u = None
+if A.dagger:                                         # DAgger samples: the BEV key's scenario index -> this bank's
+    pos = {t: i for i, t in enumerate(bank.tokens)}  # window with the same raster (a hard scene's base window)
+    os_, us_ = [], []
+    for f in A.dagger:
+        d = torch.load(f, map_location="cpu")
+        idx = torch.tensor([pos.get(t.split("+")[0], -1) for t in d["tokens"]])
+        keep = idx >= 0
+        o = d["obs"][keep].clone()
+        o[:, -P.KEY_DIM] = idx[keep].float()
+        os_.append(o)
+        us_.append(d["u"][keep])
+        print(f"dagger {f}: {int(keep.sum())} / {len(keep)} samples")
+    dg_obs, dg_u = torch.cat(os_).to(A.device), torch.cat(us_).to(A.device)
 va_eval = P.moving_ids(bank, va)[:A.eval_num]      # windows where the expert actually drives
 
 actor = P.make_actor(A.device, A.init)
@@ -91,6 +107,10 @@ for step in range(1, A.steps + 1):
         x1 = P.expert_u(bank, sc, t, cfg)
         w = torch.ones(A.batch, device=A.device) if A.keep_stops else \
             (~P.unexplained_stop(obs, x1, accel_scale=cfg.action.accel_scale)).float()
+        if dg_obs is not None:                       # the last k rows: DAgger states with the expert's label
+            k = int(A.dagger_frac * A.batch)
+            j = torch.randint(len(dg_u), (k,), device=A.device)
+            obs[-k:], x1[-k:], w[-k:] = dg_obs[j], dg_u[j], 1.0
         drop = torch.rand(A.batch, device=A.device) < A.hist_drop
         h0 = P.CRITIC_DIM - P.HIST_DIM
         obs[drop, h0:P.CRITIC_DIM] = 0.0

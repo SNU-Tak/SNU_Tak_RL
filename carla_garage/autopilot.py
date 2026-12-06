@@ -1005,6 +1005,7 @@ class AutoPilot(autonomous_agent_local.AutonomousAgent):
         same_direction = float(tp_angle * deg_pred_angle >= 0.0)
         self.tp_sign_agrees_with_angle.append(same_direction)
 
+    data.update(getattr(self, "extra_labels", None) or {})   # ours: e.g. dagger_agent.py's expert command labels
     if ((self.step % self.config.data_save_freq == 0) and (self.save_path is not None) and self.datagen):
       measurements_file = self.save_path / "measurements" / f"{frame:04}.json.gz"
       with gzip.open(measurements_file, "wt", encoding="utf-8") as f:
