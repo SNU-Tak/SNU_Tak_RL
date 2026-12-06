@@ -33,6 +33,10 @@ ap.add_argument("--resume", action="store_true", help="--init is an RL checkpoin
                 "actor freeze / warm-up; log.jsonl is appended. Pass --ref <run>/bc/last.pt")
 ap.add_argument("--out", required=True)
 ap.add_argument("--device", default="cuda")
+ap.add_argument("--guide", type=float, default=0.0, help="expert guide reward per decision at the start (0 = off)")
+ap.add_argument("--guide-min", type=float, default=0.01, help="guide weight floor after --guide-decay iterations")
+ap.add_argument("--guide-decay", type=int, default=500, help="iterations of the linear guide decay")
+ap.add_argument("--guide-workers", type=int, default=14, help="sampling-planner processes for the guide")
 ap.add_argument("--window-stride", type=int, default=0, help="keep windows starting every N source frames (40 = 10 s); 0 = all")
 # PPO settings follow the grasp / insertion runs (XHandHolidayPolicyFlowCfg in isaaclab3_newton
 # scripts/reinforcement_learning/policyflow/xhand_holiday_models.py + its CLI defaults): no KL-adaptive LR,
@@ -81,6 +85,10 @@ os.makedirs(A.out, exist_ok=True)
 torch.manual_seed(0)
 
 cfg = SimConfig()
+guide = None
+if A.guide > 0:                                     # fork the planner workers before the bank loads (RAM)
+    from expert_guide import ExpertGuide
+    guide = ExpertGuide(A.guide_workers)
 tokens = P.select_tokens(A.data, A.sources, A.limit)
 if A.window_stride:                  # 12-05: sim_v12h windows start every 5 s; RL starts anywhere in the
     tokens = [t for t in tokens if P.window_start(t) % A.window_stride == 0]   # first 7 s, so 10 s is enough (VRAM)
@@ -99,6 +107,8 @@ va_snu = [i for i in va if P.is_snu(bank.tokens[i])]  # SNU windows: own eval, s
 va = [i for i in va if not P.is_snu(bank.tokens[i])]
 env = P.PlantEnv(bank, cfg, num_envs=A.envs, project=not A.no_project, randomize=not A.no_randomize,
                  reactive_frac=A.reactive_frac, rest_frac=A.rest_frac, chain=not A.no_chain)
+if guide is not None:
+    env.guide, env.w_guide = guide.attach(bank), A.guide
 tr = [i for i in tr for _ in range(A.pass_weight if "+bus" in bank.tokens[i] else 1)]   # overtaking share up
 env.pool = torch.tensor(tr, device=env.device)
 import re  # noqa: E402
@@ -171,6 +181,8 @@ for it in range(start, A.iters + 1):
         if pm != p_max:
             p_max, env.pool = pm, pool_all[tr_p <= pm + 1e-6]
             print(f"iteration {it}: pool intrusion <= {pm} m ({len(env.pool)} windows)", flush=True)
+    if guide is not None:                             # guide: A.guide -> A.guide_min over A.guide_decay iterations
+        env.w_guide = max(A.guide_min, A.guide * (1.0 - (it - 1) / max(1, A.guide_decay)))
     lr_now = 0.0 if it <= A.actor_freeze else A.lr * min(1.0, (it - A.actor_freeze) / max(1, A.warmup))
     agent.optimizer.param_groups[0]["lr"] = lr_now   # group 0 = actor
     try:

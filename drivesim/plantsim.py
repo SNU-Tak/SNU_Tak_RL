@@ -784,6 +784,8 @@ class PlantEnv(VecEnv):
         super()._place(env_idx, sc)
         if not hasattr(self, "rng"):                          # VecEnv.__init__ places before our buffers exist
             return
+        if getattr(self, "guide", None) is not None:          # expert guide (expert_guide.py): new routes
+            self.guide.reset(self, env_idx)
         b, k, dev = self.bank, int(env_idx.numel()), self.device
         rand = lambda *s: torch.rand(*s, generator=self.rng).to(dev)  # noqa: E731
         t0 = torch.zeros(k, dtype=torch.long, device=dev)
@@ -1092,6 +1094,11 @@ class PlantEnv(VecEnv):
     def step(self, u):
         dev = self.device
         u = torch.as_tensor(u, dtype=torch.float32, device=dev).clamp(-1.0, 1.0)
+        w_g = getattr(self, "w_guide", 0.0)                   # expert guide reward for this decision's action, asked
+        every = getattr(self, "guide_every", 2)               # every `every` decisions (x every: same expected sum;
+        self.n_dec = getattr(self, "n_dec", 0) + 1            # the planner calls are the cost: 512 envs ~1.8 s)
+        guide_r = self.guide.reward(self, u, w_g * every) if (getattr(self, "guide", None) is not None and w_g > 0
+                                                             and self.n_dec % every == 0) else None
         u_exec = project_action(self, u) if self.project else u          # safety layer: not in the reward
         self.interv += ((u_exec - u).abs().sum(1) > 1e-3).float()
         # deploy actuation (snu_taxi_actuation): no positive accel at or above v_top (SPEED_CAP / limit x V_MAX_FACTOR)
@@ -1137,6 +1144,8 @@ class PlantEnv(VecEnv):
         lat_a = self.v ** 2 * (u_exec[:, 1] * self.cfg.action.curv_scale).abs()
         pen = pen + W_LAT * ((lat_a - LAT_A) / 2.0).clamp(0.0, 1.0)
         r = torch.where(terminated, h, W_GOAL * pay.float() + soft + shaping - pen - slow_pen)   # hard step: h only
+        if guide_r is not None:
+            r = r + guide_r * (~terminated).float()
         done |= terminated
         timeout = done & ~terminated
         if bool(timeout.any()):                                  # task success at the window end (see W_TASK)
