@@ -13,6 +13,7 @@ previous path), spread over --workers processes.
   python dagger_minisim.py --data ../datasets/sim_v12h --policy ../runs/sim_v12/bc/best.pt --out ../runs/sim_v12/dagger_r1.pt
 """
 import argparse
+import json
 import multiprocessing as mp
 import os
 import sys
@@ -76,12 +77,17 @@ def main():
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--max-windows", type=int, default=12000)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--eval-range-only", action="store_true", help="hard scenes beyond the eval set out (plantsim.within_eval)")
+    ap.add_argument("--drop-tokens", default="", help="JSON list of tokens to leave out (e.g. hard scenes the expert fails)")
     A = ap.parse_args()
     torch.manual_seed(A.seed)
     rng = np.random.default_rng(A.seed)
     cfg = SimConfig()
     toks = P.select_tokens(A.data, "snu")
     tr, _ = P.route_split(toks)                                 # training routes only (val stays held out)
+    if A.eval_range_only or A.drop_tokens:                      # split first: the same routes as train_rl's split
+        drop = set(json.load(open(A.drop_tokens))) if A.drop_tokens else set()
+        tr = [i for i in tr if (not A.eval_range_only or P.within_eval(toks[i])) and toks[i] not in drop]
     toks = [toks[i] for i in tr if P.window_start(toks[i]) % A.window_stride == 0]
     if A.max_windows and len(toks) > A.max_windows:
         toks = sorted(rng.choice(toks, A.max_windows, replace=False).tolist())
