@@ -37,6 +37,7 @@ ap.add_argument("--guide", type=float, default=0.0, help="expert guide reward pe
 ap.add_argument("--guide-min", type=float, default=0.01, help="guide weight floor after --guide-decay iterations")
 ap.add_argument("--guide-decay", type=int, default=500, help="iterations of the linear guide decay")
 ap.add_argument("--guide-workers", type=int, default=14, help="sampling-planner processes for the guide")
+ap.add_argument("--guide-gpu", action="store_true", help="the batched GPU port of the planner (sampling_gpu.py)")
 ap.add_argument("--window-stride", type=int, default=0, help="keep windows starting every N source frames (40 = 10 s); 0 = all")
 # PPO settings follow the grasp / insertion runs (XHandHolidayPolicyFlowCfg in isaaclab3_newton
 # scripts/reinforcement_learning/policyflow/xhand_holiday_models.py + its CLI defaults): no KL-adaptive LR,
@@ -87,8 +88,8 @@ torch.manual_seed(0)
 cfg = SimConfig()
 guide = None
 if A.guide > 0:                                     # fork the planner workers before the bank loads (RAM)
-    from expert_guide import ExpertGuide
-    guide = ExpertGuide(A.guide_workers)
+    from expert_guide import ExpertGuide, GpuExpertGuide
+    guide = GpuExpertGuide() if A.guide_gpu else ExpertGuide(A.guide_workers)
 tokens = P.select_tokens(A.data, A.sources, A.limit)
 if A.window_stride:                  # 12-05: sim_v12h windows start every 5 s; RL starts anywhere in the
     tokens = [t for t in tokens if P.window_start(t) % A.window_stride == 0]   # first 7 s, so 10 s is enough (VRAM)

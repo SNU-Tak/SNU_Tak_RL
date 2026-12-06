@@ -100,3 +100,77 @@ class ExpertGuide:
     def score(lab, ok, u, w):
         d = ((u[:, 0] - lab[:, 0]) / SIG_A) ** 2 + ((u[:, 1] - lab[:, 1]) / SIG_K) ** 2
         return w * torch.exp(-0.5 * d) * ok.float()
+
+
+class GpuExpertGuide:
+    """ExpertGuide with the batched GPU port of the planner (sampling_gpu.py; parity: test_sampling_gpu.py):
+    same interface, no worker processes, the env's tensors are planned where they are."""
+
+    def __init__(self, workers=0):
+        self.bank, self.gp = None, None
+
+    def attach(self, bank):
+        self.bank = bank
+        self.origin = torch.tensor([p.meta.get("origin", [0.0, 0.0])[:2] for p in bank.procs], dtype=torch.float64,
+                                   device=bank.route.device)
+        self.snu = torch.tensor([p.meta.get("town") == "snu_eng_upper" for p in bank.procs], dtype=torch.bool,
+                                device=bank.route.device)
+        return self
+
+    def _planner(self, env):
+        if self.gp is None:
+            from sampling_gpu import BatchedSamplingPlanner
+            from dagger_minisim import MAP_DIR
+            from snu_taxi_sampling_planner.drivable import DrivableGrid
+            self.gp = BatchedSamplingPlanner(DrivableGrid.from_map_dir(MAP_DIR), env.num_envs,
+                                             self.bank.agents.shape[1], device=env.device)
+            dummy = np.stack([np.arange(0.0, 50.0, 1.0), np.zeros(50)], 1)
+            self.gp.reset(list(range(env.num_envs)), [dummy] * env.num_envs)
+            self.ready = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+        return self.gp
+
+    def reset(self, env, env_idx):
+        gp = self._planner(env)
+        idx = env_idx.tolist() if torch.is_tensor(env_idx) else list(env_idx)
+        sc = env.sc.cpu()
+        routes = []
+        for k in idx:
+            s = int(sc[k])
+            if bool(self.snu[s]):
+                r = self.bank.route[s, :int(self.bank.route_len[s])].cpu().numpy() + self.origin[s].cpu().numpy()
+                routes.append(np.stack([r[:, 0], -r[:, 1]], 1))
+            else:                                               # not the campus: no expert (ready False)
+                routes.append(np.stack([np.arange(0.0, 50.0, 1.0), np.zeros(50)], 1))
+        gp.reset(idx, routes)
+        self.ready[torch.as_tensor(idx, device=env.device)] = self.snu[env.sc[torch.as_tensor(idx, device=env.device)]]
+
+    def send(self, env):
+        gp = self._planner(env)
+        ag, ok = env.agent_state()
+        sc = env.sc
+        org = self.origin[sc]
+        M = ag.shape[1]
+        obj = torch.zeros(env.num_envs, M, 9, dtype=torch.float64, device=env.device)
+        obj[..., 0] = torch.arange(M, device=env.device)
+        obj[..., 1], obj[..., 2] = ag[..., 0] + org[:, None, 0], -(ag[..., 1] + org[:, None, 1])
+        obj[..., 3], obj[..., 4], obj[..., 5] = -ag[..., 2], ag[..., 3], -ag[..., 4]
+        obj[..., 6], obj[..., 7] = self.bank.agents_size[sc][..., 0], self.bank.agents_size[sc][..., 1]
+        obj[..., 8] = torch.where(self.bank.agents_type[sc] == 1, 8.0, 0.0)
+        ego = torch.stack([env.x + org[:, 0], -(env.y + org[:, 1]), -env.yaw, env.v], 1).to(torch.float64)
+        a, k, stop = gp.plan(ego, obj, ok & self.ready[:, None], env.t.to(torch.float64) * env.cfg.dt)
+        lab = torch.stack([torch.where(stop, -1.0, (a / 8.0).clamp(-1, 1)),
+                           torch.where(stop, 0.0, (-k / 0.46).clamp(-1, 1))], 1).float()
+        self._pending = (lab, self.ready.clone())
+
+    def recv(self, env):
+        lab, ok = self._pending
+        self._pending = None
+        return lab, ok
+
+    def labels(self, env):
+        self.send(env)
+        return self.recv(env)
+
+    def reward(self, env, u, w):
+        lab, ok = self.labels(env)
+        return ExpertGuide.score(lab, ok, u, w)
