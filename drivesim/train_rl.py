@@ -39,6 +39,9 @@ ap.add_argument("--guide-decay", type=int, default=500, help="iterations of the 
 ap.add_argument("--guide-workers", type=int, default=14, help="sampling-planner processes for the guide")
 ap.add_argument("--guide-gpu", action="store_true", help="the batched GPU port of the planner (sampling_gpu.py)")
 ap.add_argument("--eval-range-only", action="store_true", help="drop hard scenes beyond the eval set (plantsim.within_eval)")
+ap.add_argument("--guide-sig-a", type=float, default=0.0, help="expert_guide.SIG_A (0: keep 0.25)")
+ap.add_argument("--collision-scale", type=float, default=1.0, help="plantsim.COLL_MULT")
+ap.add_argument("--drop-tokens", default="", help="JSON list of tokens kept out of the RL training pool (e.g. hard scenes the expert fails)")
 ap.add_argument("--task-bonus", type=float, default=1.0, help="scale of the task-success bonus (plantsim.W_TASK, W_TASK_TOP); 0 = the v10d reward")
 ap.add_argument("--guide-every", type=int, default=2, help="guide reward every N decisions (x N, same expected sum)")
 ap.add_argument("--window-stride", type=int, default=0, help="keep windows starting every N source frames (40 = 10 s); 0 = all")
@@ -91,9 +94,13 @@ torch.manual_seed(0)
 cfg = SimConfig()
 guide = None
 P.W_TASK, P.W_TASK_TOP = P.W_TASK * A.task_bonus, P.W_TASK_TOP * A.task_bonus   # step() reads the module globals
+P.COLL_MULT = A.collision_scale
 if A.guide > 0:                                     # fork the planner workers before the bank loads (RAM)
     from expert_guide import ExpertGuide, GpuExpertGuide
     guide = GpuExpertGuide() if A.guide_gpu else ExpertGuide(A.guide_workers)
+    if A.guide_sig_a:
+        import expert_guide
+        expert_guide.SIG_A = A.guide_sig_a
 tokens = P.select_tokens(A.data, A.sources, A.limit)
 if A.eval_range_only:                              # hard scenes beyond the eval set out (train and val)
     n0 = len(tokens)
@@ -111,6 +118,12 @@ if A.snu_limit_kmh > 0:                            # deploy speed limit for the 
     lim_ok = lambda i: not P.is_snu(bank.tokens[i]) or abs(float(bank.speed_limit[i]) * 3.6 - A.snu_limit_kmh) < 0.5  # noqa: E731
     tr, va = [i for i in tr if lim_ok(i)], [i for i in va if lim_ok(i)]
 tr = P.moving_ids(bank, tr, keep_still=0.25)       # most stuck / queue windows out of the pool
+if A.drop_tokens:                                  # e.g. hard scenes the expert itself fails (eval_by_cat --split train)
+    import json as _json
+    drop = set(_json.load(open(A.drop_tokens)))
+    n0 = len(tr)
+    tr = [i for i in tr if bank.tokens[i] not in drop]
+    print(f"--drop-tokens: training pool {n0} -> {len(tr)}", flush=True)
 va = P.moving_ids(bank, va)                         # evaluation: windows where the expert actually drives
 va_snu = [i for i in va if P.is_snu(bank.tokens[i])]  # SNU windows: own eval, so "eval" stays comparable
 va = [i for i in va if not P.is_snu(bank.tokens[i])]

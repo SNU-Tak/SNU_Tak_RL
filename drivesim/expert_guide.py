@@ -11,7 +11,7 @@ import torch
 
 from dagger_minisim import worker
 
-SIG_A, SIG_K = 0.25, 0.1             # normalised action units: 2 m/s^2, 0.046 1/m
+SIG_A, SIG_K = 0.25, 0.1             # normalised action units: 2 m/s^2, 0.046 1/m (train_rl --guide-sig-a)
 
 
 class ExpertGuide:

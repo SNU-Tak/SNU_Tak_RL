@@ -632,10 +632,13 @@ def make_critic(device="cpu", actor=None):
 
 
 # ----------------------------------------------------------------------------- reward terms (DriveRL A.4)
+COLL_MULT = 1.0                      # train_rl --collision-scale (12-07)
+
+
 def collision_penalty(v):
     """Any new collision (ours): twice the off-road penalty at the same speed, so a contact is always clearly worse than
-    leaving the road to avoid it (-2 at rest, -6.6 at 10 m/s)."""
-    return 2.0 * offroad_penalty(v)
+    leaving the road to avoid it (-2 at rest, -6.6 at 10 m/s); x COLL_MULT."""
+    return COLL_MULT * 2.0 * offroad_penalty(v)
 
 
 def offroad_penalty(v):
