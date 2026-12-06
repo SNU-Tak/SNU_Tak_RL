@@ -171,6 +171,8 @@ class GpuExpertGuide:
         self.send(env)
         return self.recv(env)
 
+    score = staticmethod(ExpertGuide.score)
+
     def reward(self, env, u, w):
         lab, ok = self.labels(env)
         return ExpertGuide.score(lab, ok, u, w)
