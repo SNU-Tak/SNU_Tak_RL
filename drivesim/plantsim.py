@@ -142,7 +142,10 @@ RAW_DIM = 9                                       # the reward's raw inputs: acc
                                                   # yaw accel, ttc, cross flag, near-curb flag -- see PlantEnv._quality
 # base 9 + q terms + 4 + raw reward inputs 8 + goal (x, y, potential) 3 + solid-marking rays + expert future + route ahead + agents
 PRIV_DIM = 9 + len(Q_KEYS) + 4 + RAW_DIM + 3 + N_SOLID_RAY + 2 * len(PRIV_T) + 2 * len(PRIV_ROUTE) + PRIV_AG * (3 * len(PRIV_T) + 6) \
-    + 4                                          # + slow / blocked / pass / restart timers (penalties, pass window)
+    + 4 \
+    + 3                                          # + slow / blocked / pass / restart timers (penalties, pass window)
+                                                 # + task success state (12-06): progress ratio so far, the expert's
+                                                 #   remaining share, contact so far (no bonus after any contact)
 CRITIC_OBS_DIM = OBS_DIM + PRIV_DIM
 # Deploy control chain (snu_taxi_actuation -> lower controller pedal map -> CARLA vehicle.snu.zoox), measured
 # 2026-11-25 in CARLA (26 lane-following runs + launch tests, flat road): realized accel follows a first-order lag
@@ -241,6 +244,7 @@ IDLE_HOLD, W_IDLE = 2.0, 0.02       # 12-06: back to 0.02 (0.05 since 12-04)
 # TASK_PR[0]), 0, 1) on its last step: full at >= 80 % of the expert's progress. 3.0 ~ the collision penalty at
 # 5 m/s (4.4): RL (sim_v12, 12-05) had learned that stopping avoids the contact penalties and lost the goal.
 W_TASK, TASK_PR = 3.0, (0.5, 0.8)
+W_TASK_TOP = 1.0                    # user 12-06: + up to 1 more from 80 % to 100 % of the expert's progress
 # avoid clearance (user 12-02): while steering around an object the centerline term is free only up to its side +
 # half the ego + AVOID_CLEAR m; further out it scores as usual (RL swung up to 3 m out and got stuck on the far side)
 AVOID_CLEAR = 0.5
@@ -983,6 +987,11 @@ class PlantEnv(VecEnv):
         base += [((self.s - b.ego_s[sc, t.clamp(max=T - 1)]) / 20.0).clamp(-3.0, 3.0),   # progress vs the expert
                  self.lat / 2.0, wrap_angle(ryaw[:, 0] - self.yaw) / math.pi,
                  ((self.v - b.speed_limit[sc]) / 5.0).clamp(-3.0, 3.0)]
+        denom = b.expert_s_end[sc] - self.s0                                     # task success (see W_TASK)
+        dc = denom.clamp(min=1e-3)
+        base += [torch.where(denom < 2.0, one, (self.acc["progress"] / dc).clamp(0.0, 1.0)),
+                 ((b.expert_s_end[sc] - b.ego_s[sc, t.clamp(max=T - 1)]) / dc).clamp(0.0, 1.0),
+                 self.flag["collision"].float()]
         raw = self.last_raw if hasattr(self, "last_raw") else torch.zeros(len(self.v), RAW_DIM, device=dev)
         if raw.shape[1] < RAW_DIM:
             raw = torch.zeros(len(self.v), RAW_DIM, device=dev)
@@ -1113,7 +1122,9 @@ class PlantEnv(VecEnv):
             pr = (self.acc["progress"] / denom.clamp(min=1e-3)).clamp(0.0, 1.0)
             pr = torch.where(denom < 2.0, torch.ones_like(pr), pr)   # the expert itself stood: waiting cleanly is success
             ok = timeout & ~self.flag["collision"] & ~self.flag["offroad"]
-            r = r + W_TASK * ((pr - TASK_PR[0]) / (TASK_PR[1] - TASK_PR[0])).clamp(0.0, 1.0) * ok.float()
+            bonus = W_TASK * ((pr - TASK_PR[0]) / (TASK_PR[1] - TASK_PR[0])).clamp(0.0, 1.0) \
+                + W_TASK_TOP * ((pr - TASK_PR[1]) / (1.0 - TASK_PR[1])).clamp(0.0, 1.0)
+            r = r + bonus * ok.float()
         self.ret += r
 
         info = {"time_outs": timeout.float()}
