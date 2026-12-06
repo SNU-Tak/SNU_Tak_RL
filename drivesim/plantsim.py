@@ -1467,6 +1467,17 @@ def no_dropout(module):
     return module
 
 
+def within_eval(token):
+    """False for a hard scene beyond the team's eval set v2 (user 12-06): oncoming car over the centre line by >= 1 m
+    (eval: invade_m 0.3 / 0.5) or a bus at the stop sticking >= 1.5 m into the lane (eval: p 0 / 1)."""
+    import re
+    m = re.search(r"\+(onc|bus|busgo)(-?[0-9.]+)", token)
+    if not m:
+        return True
+    p = float(m.group(2))
+    return p < 1.0 if m.group(1) == "onc" else p < 1.5
+
+
 def is_snu(token):
     """Window from our SNU campus map collection (route folder "_Rep0_snu_eng_upper_drive_...")."""
     return "snu_eng_upper" in token.split("__")[1]

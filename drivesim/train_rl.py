@@ -38,6 +38,7 @@ ap.add_argument("--guide-min", type=float, default=0.01, help="guide weight floo
 ap.add_argument("--guide-decay", type=int, default=500, help="iterations of the linear guide decay")
 ap.add_argument("--guide-workers", type=int, default=14, help="sampling-planner processes for the guide")
 ap.add_argument("--guide-gpu", action="store_true", help="the batched GPU port of the planner (sampling_gpu.py)")
+ap.add_argument("--eval-range-only", action="store_true", help="drop hard scenes beyond the eval set (plantsim.within_eval)")
 ap.add_argument("--task-bonus", type=float, default=1.0, help="scale of the task-success bonus (plantsim.W_TASK, W_TASK_TOP); 0 = the v10d reward")
 ap.add_argument("--guide-every", type=int, default=2, help="guide reward every N decisions (x N, same expected sum)")
 ap.add_argument("--window-stride", type=int, default=0, help="keep windows starting every N source frames (40 = 10 s); 0 = all")
@@ -94,6 +95,10 @@ if A.guide > 0:                                     # fork the planner workers b
     from expert_guide import ExpertGuide, GpuExpertGuide
     guide = GpuExpertGuide() if A.guide_gpu else ExpertGuide(A.guide_workers)
 tokens = P.select_tokens(A.data, A.sources, A.limit)
+if A.eval_range_only:                              # hard scenes beyond the eval set out (train and val)
+    n0 = len(tokens)
+    tokens = [t for t in tokens if P.within_eval(t)]
+    print(f"eval-range hard scenes only: {n0} -> {len(tokens)} windows", flush=True)
 if A.window_stride:                  # 12-05: sim_v12h windows start every 5 s; RL starts anywhere in the
     tokens = [t for t in tokens if P.window_start(t) % A.window_stride == 0]   # first 7 s, so 10 s is enough (VRAM)
 bank = load_subset(A.data, tokens, cfg, device=A.device)

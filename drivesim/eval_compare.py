@@ -18,6 +18,7 @@ ap.add_argument("--sources", default="plant_snu")
 ap.add_argument("--chain", default="off", choices=("off", "on", "both"))
 ap.add_argument("--limit-eval", type=int, default=0, help="first N windows of each eval set (0: all; smoke tests)")
 ap.add_argument("--device", default="cuda")
+ap.add_argument("--eval-range-only", action="store_true")
 A = ap.parse_args()
 sys.path.insert(0, os.path.abspath(A.code))      # before this file's own dir: that plantsim wins
 
@@ -28,6 +29,8 @@ from minisim.data import load_subset  # noqa: E402
 
 cfg = SimConfig()
 toks = P.select_tokens(A.data, A.sources, 0)
+if A.eval_range_only:
+    toks = [t for t in toks if P.within_eval(t)]
 tr, va = P.route_split(toks)                       # the same split as train_rl; load only the validation windows (RAM)
 bank = load_subset(A.data, [toks[i] for i in (va or tr[-max(1, len(tr) // 20):])], cfg, device=A.device)
 P.use_ego_size(bank)
