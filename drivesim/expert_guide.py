@@ -54,6 +54,11 @@ class ExpertGuide:
 
     def labels(self, env):
         """(N, 2) expert actions [a / 8, kappa / 0.46] (policy frame) and (N,) validity."""
+        self.send(env)
+        return self.recv(env)
+
+    def send(self, env):
+        """Ask every slot's planner about the env's current state; recv() collects (the GPU steps meanwhile)."""
         n = env.num_envs
         sc = env.sc.cpu().numpy()
         ag, ok = env.agent_state()
@@ -75,6 +80,11 @@ class ExpertGuide:
             per[k % self.W].append((int(k), (x[k] + org[k, 0], -(y[k] + org[k, 1]), -yaw[k], v[k]), o, float(tsim[k])))
         for w, items in enumerate(per):
             self.pipes[w].send(("plan", items))
+        self._pending = (n, per)
+
+    def recv(self, env):
+        n, per = self._pending
+        self._pending = None
         lab = np.zeros((n, 2), np.float32)
         for w, items in enumerate(per):
             for (k, *_), u in zip(items, self.pipes[w].recv()):
@@ -84,5 +94,9 @@ class ExpertGuide:
     def reward(self, env, u, w):
         """(N,) guide reward for the policy's actions u (N, 2)."""
         lab, ok = self.labels(env)
+        return self.score(lab, ok, u, w)
+
+    @staticmethod
+    def score(lab, ok, u, w):
         d = ((u[:, 0] - lab[:, 0]) / SIG_A) ** 2 + ((u[:, 1] - lab[:, 1]) / SIG_K) ** 2
         return w * torch.exp(-0.5 * d) * ok.float()
