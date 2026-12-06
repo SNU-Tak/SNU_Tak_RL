@@ -29,6 +29,7 @@ ap.add_argument("--dagger", nargs="*", default=[], help="dagger_minisim.py sampl
 ap.add_argument("--dagger-frac", type=float, default=0.3, help="share of each batch drawn from the --dagger samples")
 ap.add_argument("--window-stride", type=int, default=0, help="keep windows starting every N source frames (40 = 10 s); 0 = all")
 ap.add_argument("--steps", type=int, default=60000)
+ap.add_argument("--act-dim", type=int, default=0, help="3: + the go channel (plantsim.ACT_DIM); 0 = the --init checkpoint's")
 ap.add_argument("--batch", type=int, default=256)
 ap.add_argument("--lr", type=float, default=1e-4, help="encoder; new layers get 3x")
 ap.add_argument("--limit", type=int, default=0, help="first N scenarios only (smoke tests)")
@@ -42,7 +43,7 @@ ap.add_argument("--hist-drop", type=float, default=0.25, help="fraction of sampl
 ap.add_argument("--snu-buses", type=float, default=2 / 3, help="share of the still vehicles in SNU windows made bus-sized (deploy scene, plantsim.snu_buses); 0: off")
 ap.add_argument("--pass-weight", type=int, default=1, help="windows where the expert overtakes a standing vehicle "
                 "(plantsim.overtake_windows) appear this many times in the training draw")
-ap.add_argument("--sources", default="plant", choices=("plant", "plant_snu", "all"), help="plant: PlanT 2.0 HF data only; plant_snu: + our SNU map windows")
+ap.add_argument("--sources", default="plant", choices=("plant", "plant_snu", "all", "snu"), help="plant: PlanT 2.0 HF data only; plant_snu: + our SNU map windows")
 A = ap.parse_args()
 os.makedirs(A.out, exist_ok=True)
 torch.manual_seed(0)
@@ -83,12 +84,15 @@ if A.dagger:                                         # DAgger samples: the BEV k
         o = d["obs"][keep].clone()
         o[:, -P.KEY_DIM] = idx[keep].float()
         os_.append(o)
+        assert d["u"].shape[1] == P.ACT_DIM, f"{f}: {d['u'].shape[1]}-dim labels"
         us_.append(d["u"][keep])
         print(f"dagger {f}: {int(keep.sum())} / {len(keep)} samples")
     dg_obs, dg_u = torch.cat(os_).to(A.device), torch.cat(us_).to(A.device)
 va_eval = P.moving_ids(bank, va)[:A.eval_num]      # windows where the expert actually drives
 
-actor = P.make_actor(A.device, A.init)
+actor = P.make_actor(A.device, A.init, dim=A.act_dim or None)
+D = P.act_dim(actor)
+
 m = actor.model
 enc_ids = {id(p) for p in m["condition"].enc.parameters()}
 opt = torch.optim.AdamW([
@@ -104,9 +108,11 @@ for step in range(1, A.steps + 1):
     t = torch.randint(n_dec, (A.batch,), device=A.device) * P.DECISION
     with torch.no_grad():
         obs = P.logged_obs(bank, sc, t)
-        x1 = P.expert_u(bank, sc, t, cfg)
+        x1 = P.expert_u(bank, sc, t, cfg, dim=D)
         w = torch.ones(A.batch, device=A.device) if A.keep_stops else \
             (~P.unexplained_stop(obs, x1, accel_scale=cfg.action.accel_scale)).float()
+        if D == 3:                                   # a launch (the expert leaves within GO_AHEAD s) looks like an
+            w = torch.where(x1[:, 2] > 0, torch.ones_like(w), w)   # unexplained stop (a ~ 0 at rest): keep it
         if dg_obs is not None:                       # the last k rows: DAgger states with the expert's label
             k = int(A.dagger_frac * A.batch)
             j = torch.randint(len(dg_u), (k,), device=A.device)

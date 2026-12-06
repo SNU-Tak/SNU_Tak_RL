@@ -197,6 +197,13 @@ STOP_V, STOP_CAP = 0.1, 10.0         # "stopped" below this speed [m/s]; time st
 BEV_PX, BEV_RES = 128, 0.5           # PlanT's BEV: 128 x 128 px at 0.5 m, ego at the centre, ahead = row 0
 DEST_FAR = 100.0                     # the ego slot's constant (no destination input, see the docstring)
 DECISION = 2                         # sim steps per decision: 5 Hz
+# go signal (user 12-06): u = (accel, curvature, go). The BC labels are the logged motion, not the planner's command,
+# so at rest (CARLA's launch delay: the expert's car does not move yet) the label is ~0 and BC commanded 0.01 - 0.03
+# m/s^2 whether it should wait or go (probe_launch.py) - under the eval's 0.15 launch threshold it never left. The go
+# channel learns the decision instead: at rest (v < CHAIN hold_v) go > 0 launches with at least A_LAUNCH (the sampling
+# planner's +1.5 m/s^2), go <= 0 holds (accel <= 0); moving, go is ignored. Label: +1 if the expert moves within GO_AHEAD
+# s, else -1. go_rule is the deploy contract (snu_taxi_rl_planner applies the same function to a 3-dim policy).
+ACT_DIM, A_LAUNCH, GO_AHEAD = 3, 1.5, 1.0
 # reward (DriveRL A.4; see the module doc)
 W_GOALDIST = 1.0                     # goal-distance shaping, total over an episode that reaches its goal (ours)
 W_GOAL, GOAL_RADIUS = 0.5, 1.5
@@ -529,21 +536,33 @@ class SimPlanTCondition(nn.Module):
         return self.proj(h[:, :wp.shape[1]].flatten(1))
 
 
-def make_actor(device="cpu", init_ckpt="", std_init=0.1, sample_steps=10):
-    """PolicyFlow ContinuousNormalizingFlow over u (2,), condition = SimPlanTCondition. ``init_ckpt``: a PlanT-Flow
-    Lightning checkpoint (encoder + proj are taken; the old 56-dim flow head is not) or a plantsim checkpoint."""
+def make_actor(device="cpu", init_ckpt="", std_init=0.1, sample_steps=10, dim=None):
+    """PolicyFlow ContinuousNormalizingFlow over u (dim,), condition = SimPlanTCondition. ``init_ckpt``: a PlanT-Flow
+    Lightning checkpoint (encoder + proj are taken; the old 56-dim flow head is not) or a plantsim checkpoint.
+    ``dim``: None = the checkpoint's (ACT_DIM for a fresh head); 3 from a 2-dim checkpoint adds the go channel with
+    zero weights (the flow starts as before, go = 0)."""
     from policyflow_torch.modules import ContinuousNormalizingFlow, FlowMlp
     cfg = plant_cfg()
     f = cfg.model.flow
-    flow = FlowMlp(2, emb_dim=f.cond_dim, activations=list(f.activations), hidden_dims=list(f.hidden_dims))
-    actor = ContinuousNormalizingFlow(2, nn_flow=flow, nn_condition=SimPlanTCondition(cfg, f.cond_dim),
+    sd = torch.load(init_ckpt, map_location="cpu", weights_only=False) if init_ckpt else {}
+    ck_dim = sd["actor"]["flow.mlp._layers.6.bias"].shape[0] if "actor" in sd else None
+    dim = dim or ck_dim or ACT_DIM
+    flow = FlowMlp(dim, emb_dim=f.cond_dim, activations=list(f.activations), hidden_dims=list(f.hidden_dims))
+    actor = ContinuousNormalizingFlow(dim, nn_flow=flow, nn_condition=SimPlanTCondition(cfg, f.cond_dim),
                                       sample_steps=sample_steps, interpolation_type="rectified_flow", device=device)
     with torch.no_grad():
         actor.model["variance"]._log_std.fill_(math.log(std_init))
     if init_ckpt:
-        sd = torch.load(init_ckpt, map_location="cpu", weights_only=False)
         if "actor" in sd:                                       # ours
             a = dict(sd["actor"])
+            if ck_dim < dim:                                    # add the go channel: zero in, zero out
+                w0, w6, b6 = a["flow.mlp._layers.0.weight"], a["flow.mlp._layers.6.weight"], a["flow.mlp._layers.6.bias"]
+                z = dim - ck_dim
+                a["flow.mlp._layers.0.weight"] = torch.cat([w0[:, :ck_dim], w0.new_zeros(w0.shape[0], z), w0[:, ck_dim:]], 1)
+                a["flow.mlp._layers.6.weight"] = torch.cat([w6, w6.new_zeros(z, w6.shape[1])])
+                a["flow.mlp._layers.6.bias"] = torch.cat([b6, b6.new_zeros(z)])
+                ls = a["variance._log_std"]
+                a["variance._log_std"] = torch.cat([ls, ls.new_full((z,), math.log(std_init))])
             w, b = a.pop("condition.dest_emb.weight", None), a.pop("condition.dest_emb.bias", None)
             if w is not None:     # before 2026-12-01: dest_emb of the constant 1 (DEST_FAR / DEST_FAR) -> route_emb's bias
                 a["condition.enc.route_emb.bias"] = a["condition.enc.route_emb.bias"] + w[:, 0] + b
@@ -1094,6 +1113,7 @@ class PlantEnv(VecEnv):
     def step(self, u):
         dev = self.device
         u = torch.as_tensor(u, dtype=torch.float32, device=dev).clamp(-1.0, 1.0)
+        u = go_rule(u, self.v, self.cfg.action.accel_scale)   # (accel, curv, go) -> (accel, curv); the rest is 2-dim
         w_g = getattr(self, "w_guide", 0.0)                   # expert guide reward for this decision's action, asked
         every = getattr(self, "guide_every", 2)               # every `every` decisions (x every: same expected sum;
         self.n_dec = getattr(self, "n_dec", 0) + 1            # the planner calls are the cost: 512 envs ~1.8 s)
@@ -1314,11 +1334,30 @@ def project_action(env, u, ttc_max=2.0, margin=1.0):   # binds on 0.3 % of logge
     return torch.stack([a / acfg.accel_scale, u[:, 1]], 1).clamp(-1.0, 1.0)
 
 
-def expert_u(bank, sc, t, cfg):
-    """The expert's normalised action over the decision starting at step t (mean of its DECISION steps)."""
+def go_rule(u, v, accel_scale=8.0):
+    """(N, 3) policy action (accel, curvature, go) + speed (N,) -> (N, 2) command (see ACT_DIM). 2-dim u passes."""
+    if u.shape[1] == 2:
+        return u
+    rest, go = v < CHAIN["hold_v"], u[:, 2] > 0
+    a = torch.where(rest & go, u[:, 0].clamp(min=A_LAUNCH / accel_scale), torch.where(rest, u[:, 0].clamp(max=0.0), u[:, 0]))
+    return torch.stack([a, u[:, 1]], 1)
+
+
+def act_dim(actor):
+    return actor.model["variance"]._log_std.shape[0]
+
+
+def expert_u(bank, sc, t, cfg, dim=2):
+    """The expert's normalised action over the decision starting at step t (mean of its DECISION steps); dim 3 adds
+    the go label (+1: the logged expert moves within GO_AHEAD s, -1: it stays)."""
     scale = torch.tensor([cfg.action.accel_scale, cfg.action.curv_scale], device=sc.device)
     acts = torch.stack([bank.expert_act[sc, (t + i).clamp(max=bank.T - 1)] for i in range(DECISION)]).mean(0)
-    return (acts / scale).clamp(-1.0, 1.0)
+    u = (acts / scale).clamp(-1.0, 1.0)
+    if dim == 2:
+        return u
+    k = int(round(GO_AHEAD / cfg.dt))
+    vs = torch.stack([bank.ego_log[sc, (t + i).clamp(max=bank.T - 1), 3] for i in range(k + 1)], 1)
+    return torch.cat([u, ((vs > STOP_V).any(1).float() * 2 - 1)[:, None]], 1)
 
 
 def logged_obs(bank, sc, t):
@@ -1354,7 +1393,7 @@ def evaluate(actor, bank, cfg, ids, project=True, batch=256, reactive=False, cha
         obs, _ = env.reset(sub)
         alive = torch.ones(len(sub), dtype=torch.bool, device=env.device)
         while bool(alive.any()):
-            x0 = torch.zeros(len(sub), 2, device=env.device)
+            x0 = torch.zeros(len(sub), act_dim(actor), device=env.device)
             u, _ = actor.sample(x0, obs["actor_observations"], n_samples=len(sub))
             obs, _, _, info = env.step(u)
             if "episodes" in info:
@@ -1481,7 +1520,8 @@ def window_start(tok):
 def select_tokens(data_dir, sources="plant", limit=0):
     """Scenario tokens to load. sources="plant": only windows from the PlanT 2.0 HF dataset (our own walkers_v1
     routes are dropped by route-folder name, SNU windows too); "plant_snu": PlanT + our SNU campus windows;
-    "all": everything."""
+    "all": everything; "snu": our SNU campus windows only (RL, user 12-06: the PlanT 2.0 logs come from the
+    CARLA expert PDM-Lite, which drove the campus worse than the sampling planner; no expert guide there either)."""
     import glob
     from minisim.data import scenario_files
     toks = sorted(scenario_files(data_dir))
@@ -1491,4 +1531,6 @@ def select_tokens(data_dir, sources="plant", limit=0):
         # a packed dataset (tools/pack_train_data.sh) holds only the selected windows and a PACKED marker
         assert ours or os.path.exists(os.path.join(data_dir, "PACKED")), "walkers_v1 route folders not found"
         toks = [t for t in toks if t.split("__")[1] not in ours and (sources == "plant_snu" or not is_snu(t))]
+    if sources == "snu":
+        toks = [t for t in toks if is_snu(t)]
     return toks[:limit] if limit else toks

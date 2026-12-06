@@ -65,7 +65,7 @@ def rollout(actor, bank, cfg, ids, reactive, chain=False, goal_end=False):
             rec[k]["av"].append(av[k].numpy().copy())
     snap()
     while alive.any():
-        u, _ = actor.sample(torch.zeros(n, 2), obs["actor_observations"], n_samples=n)
+        u, _ = actor.sample(torch.zeros(n, P.act_dim(actor)), obs["actor_observations"], n_samples=n)
         obs, r, term, info = env.step(u)
         if "episodes" in info:
             e = info["episodes"]

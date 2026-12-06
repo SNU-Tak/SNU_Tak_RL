@@ -75,7 +75,7 @@ ap.add_argument("--no-chain", action="store_true", help="ideal (a, kappa) instea
 ap.add_argument("--limit", type=int, default=0)
 ap.add_argument("--snu-buses", type=float, default=2 / 3, help="share of the still vehicles in SNU windows made bus-sized (deploy scene, plantsim.snu_buses); 0: off")
 ap.add_argument("--snu-limit-kmh", type=float, default=0.0, help="RL pool: SNU windows with this speed limit only (deploy runs rl_speed_limit_kmh 30); 0: all")
-ap.add_argument("--sources", default="plant", choices=("plant", "plant_snu", "all"), help="plant: PlanT 2.0 HF data only; plant_snu: + our SNU map windows")
+ap.add_argument("--sources", default="plant", choices=("plant", "plant_snu", "all", "snu"), help="plant: PlanT 2.0 HF data only; plant_snu: + our SNU map windows")
 ap.add_argument("--eval-every", type=int, default=50)
 ap.add_argument("--intrude-curriculum", type=int, default=0, help="iterations over which the largest '+onc' / '+bus' "
                 "intrusion p allowed in the training pool rises from 0.5 to 2.0 m (make_hard_scenes; 0: all from the start)")
@@ -141,7 +141,7 @@ agent = PolicyFlow(models={"actor": actor, "critic": critic}, replay_buffer=rb, 
     "action_clip": 0.0,                      # no tanh squash: the env clips to [-1, 1] (BC targets reach +-1)
     "bc_ref_kl_coef0": A.kl0, "bc_ref_kl_decay_steps": A.kl_decay, "bc_ref_kl_min": A.kl_min,
     "kl_skip_threshold": A.kl_skip, "dual_clip": A.dual_clip})
-agent.init_replay_buffer(P.CRITIC_OBS_DIM, P.OBS_DIM, 2)
+agent.init_replay_buffer(P.CRITIC_OBS_DIM, P.OBS_DIM, P.act_dim(actor))
 if A.ref and A.ref != A.init:                       # e.g. continuing from RL: the KL anchor stays the BC policy
     ref = P.make_actor(A.device, A.ref, std_init=A.std)
     P.no_dropout(ref.model)
@@ -196,8 +196,9 @@ for it in range(start, A.iters + 1):
            **{k: (float(v) if torch.is_tensor(v) or isinstance(v, (int, float)) else v) for k, v in stats.items()}}
     if it % A.eval_every == 0 or it == A.iters:
         ev = va[:A.eval_num] if A.eval_num > 0 else va
-        rec["eval"] = P.evaluate(actor, bank, cfg, ev, project=not A.no_project, chain=not A.no_chain)
-        rec["eval_reactive"] = P.evaluate(actor, bank, cfg, ev, project=not A.no_project, reactive=True, chain=not A.no_chain)
+        if ev:                                        # none with --sources snu
+            rec["eval"] = P.evaluate(actor, bank, cfg, ev, project=not A.no_project, chain=not A.no_chain)
+            rec["eval_reactive"] = P.evaluate(actor, bank, cfg, ev, project=not A.no_project, reactive=True, chain=not A.no_chain)
         if va_snu:
             rec["eval_snu"] = P.evaluate(actor, bank, cfg, va_snu, project=not A.no_project, chain=not A.no_chain)
             rec["eval_snu_reactive"] = P.evaluate(actor, bank, cfg, va_snu, project=not A.no_project, reactive=True, chain=not A.no_chain)

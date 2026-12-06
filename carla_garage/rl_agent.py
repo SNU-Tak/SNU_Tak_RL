@@ -122,8 +122,8 @@ class RLAgent(DataAgent):
     self.v_dec = v
     with torch.no_grad():
       obs = P.plant_obs(e.bank, e.sc, e.x, e.y, e.yaw, e.v, e.s, None, self.hist, agents=(e.ag, e.ok))
-      u, _ = self.actor.sample(torch.zeros(1, 2), obs, n_samples=1)
-      u = u.clamp(-1, 1)
+      u, _ = self.actor.sample(torch.zeros(1, P.act_dim(self.actor)), obs, n_samples=1)
+      u = P.go_rule(u.clamp(-1, 1), torch.tensor([v], dtype=torch.float32))
       if self.project:
         u = P.project_action(e, u)
     self.u = u

@@ -27,10 +27,11 @@ from minisim import SimConfig  # noqa: E402
 from minisim.data import load_subset  # noqa: E402
 
 cfg = SimConfig()
-bank = load_subset(A.data, P.select_tokens(A.data, A.sources, 0), cfg, device=A.device)
+toks = P.select_tokens(A.data, A.sources, 0)
+tr, va = P.route_split(toks)                       # the same split as train_rl; load only the validation windows (RAM)
+bank = load_subset(A.data, [toks[i] for i in (va or tr[-max(1, len(tr) // 20):])], cfg, device=A.device)
 P.use_ego_size(bank)
-tr, va = P.route_split(bank.tokens)
-va = P.moving_ids(bank, va or tr[-max(1, len(tr) // 20):])
+va = P.moving_ids(bank, list(range(len(bank.tokens))))
 sets = {"eval": [i for i in va if not P.is_snu(bank.tokens[i])], "eval_snu": [i for i in va if P.is_snu(bank.tokens[i])]}
 if A.limit_eval:
     sets = {k: v[:A.limit_eval] for k, v in sets.items()}
