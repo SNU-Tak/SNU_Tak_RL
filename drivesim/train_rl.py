@@ -38,6 +38,7 @@ ap.add_argument("--guide-min", type=float, default=0.01, help="guide weight floo
 ap.add_argument("--guide-decay", type=int, default=500, help="iterations of the linear guide decay")
 ap.add_argument("--guide-workers", type=int, default=14, help="sampling-planner processes for the guide")
 ap.add_argument("--guide-gpu", action="store_true", help="the batched GPU port of the planner (sampling_gpu.py)")
+ap.add_argument("--guide-every", type=int, default=2, help="guide reward every N decisions (x N, same expected sum)")
 ap.add_argument("--window-stride", type=int, default=0, help="keep windows starting every N source frames (40 = 10 s); 0 = all")
 # PPO settings follow the grasp / insertion runs (XHandHolidayPolicyFlowCfg in isaaclab3_newton
 # scripts/reinforcement_learning/policyflow/xhand_holiday_models.py + its CLI defaults): no KL-adaptive LR,
@@ -109,7 +110,7 @@ va = [i for i in va if not P.is_snu(bank.tokens[i])]
 env = P.PlantEnv(bank, cfg, num_envs=A.envs, project=not A.no_project, randomize=not A.no_randomize,
                  reactive_frac=A.reactive_frac, rest_frac=A.rest_frac, chain=not A.no_chain)
 if guide is not None:
-    env.guide, env.w_guide = guide.attach(bank), A.guide
+    env.guide, env.w_guide, env.guide_every = guide.attach(bank), A.guide, A.guide_every
 tr = [i for i in tr for _ in range(A.pass_weight if "+bus" in bank.tokens[i] else 1)]   # overtaking share up
 env.pool = torch.tensor(tr, device=env.device)
 import re  # noqa: E402
