@@ -214,7 +214,7 @@ OVER_MARGIN, OVER_HOLD, W_OVER = 3 / 3.6, 3.0, 0.02
 # to W_SLOW per decision (before the goal), unless following a moving vehicle (a queue is fine). Pass: a stopped object
 # or a walker in the corridor within BLOCK_DIST m for BLOCK_WAIT s opens PASS_T s in which touching a solid marking
 # scores Q_CROSS_PASS instead of Q_CROSS: a short pass through the oncoming lane, after waiting a little.
-SLOW_FRAC, SLOW_HOLD, W_SLOW = 0.5, 3.0, 0.02   # 12-04: 5 s / 0.01 -> 3 s / 0.02 (eval T_max = 10 km/h average)
+SLOW_FRAC, SLOW_HOLD, W_SLOW = 0.5, 5.0, 0.01   # 12-06: back to the v10d values (3 s / 0.02 since 12-04)
 BLOCK_DIST, BLOCK_V, BLOCK_WAIT, PASS_T, Q_CROSS_PASS = 30.0, 1.5, 2.0, 10.0, 0.9   # BLOCK_WAIT 3 -> 2 s (user 12-02); BLOCK_V 1.0 -> 1.5 (12-01): a
 # 5 km/h crawler (BRAKE_CRAWL, team test 2) blocks the way like a stopped car instead of counting as a queue
 # corridor lateral margin beyond body overlap (user 2026-11-27: a bus 2.84 m off the route, 0.29 m clear of the ego's
@@ -234,8 +234,13 @@ RESTART_V, RESTART_GAP, RESTART_HOLD, W_RESTART = 0.5, 8.0, 1.0, 0.01
 # lateral acceleration (ours, 12-04): v^2 |kappa| over LAT_A costs up to W_LAT per decision (full at LAT_A + 2). The
 # eval's Bmat OFFROADs were left turns at 27-28 km/h, kappa 0.10-0.145 (6-8 m/s^2) cutting the corner; the comfort
 # gate (4.89) only scales the small quality product.
-LAT_A, W_LAT = 3.0, 0.02
-IDLE_HOLD, W_IDLE = 2.0, 0.05       # 0.02 -> 0.05 (12-04: CARLA eval STALLs beside parked rows)
+LAT_A, W_LAT = 3.0, 0.0             # 12-06: off again (user: back to the v10d reward + a task-success reward)
+IDLE_HOLD, W_IDLE = 2.0, 0.02       # 12-06: back to 0.02 (0.05 since 12-04)
+# task success (ours, user 12-06): an episode that reaches the window end with no contact at all (collision flag,
+# also hit while stopped) and no off-road gets W_TASK x clamp((progress_ratio - TASK_PR[0]) / (TASK_PR[1] -
+# TASK_PR[0]), 0, 1) on its last step: full at >= 80 % of the expert's progress. 3.0 ~ the collision penalty at
+# 5 m/s (4.4): RL (sim_v12, 12-05) had learned that stopping avoids the contact penalties and lost the goal.
+W_TASK, TASK_PR = 3.0, (0.5, 0.8)
 # avoid clearance (user 12-02): while steering around an object the centerline term is free only up to its side +
 # half the ego + AVOID_CLEAR m; further out it scores as usual (RL swung up to 3 m out and got stuck on the far side)
 AVOID_CLEAR = 0.5
@@ -1101,9 +1106,15 @@ class PlantEnv(VecEnv):
         lat_a = self.v ** 2 * (u_exec[:, 1] * self.cfg.action.curv_scale).abs()
         pen = pen + W_LAT * ((lat_a - LAT_A) / 2.0).clamp(0.0, 1.0)
         r = torch.where(terminated, h, W_GOAL * pay.float() + soft + shaping - pen - slow_pen)   # hard step: h only
-        self.ret += r
         done |= terminated
         timeout = done & ~terminated
+        if bool(timeout.any()):                                  # task success at the window end (see W_TASK)
+            denom = self.bank.expert_s_end[self.sc] - self.s0
+            pr = (self.acc["progress"] / denom.clamp(min=1e-3)).clamp(0.0, 1.0)
+            pr = torch.where(denom < 2.0, torch.ones_like(pr), pr)   # the expert itself stood: waiting cleanly is success
+            ok = timeout & ~self.flag["collision"] & ~self.flag["offroad"]
+            r = r + W_TASK * ((pr - TASK_PR[0]) / (TASK_PR[1] - TASK_PR[0])).clamp(0.0, 1.0) * ok.float()
+        self.ret += r
 
         info = {"time_outs": timeout.float()}
         if bool(done.any()):
