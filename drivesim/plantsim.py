@@ -143,7 +143,7 @@ RAW_DIM = 9                                       # the reward's raw inputs: acc
 # base 9 + q terms + 4 + raw reward inputs 8 + goal (x, y, potential) 3 + solid-marking rays + expert future + route ahead + agents
 PRIV_DIM = 9 + len(Q_KEYS) + 4 + RAW_DIM + 3 + N_SOLID_RAY + 2 * len(PRIV_T) + 2 * len(PRIV_ROUTE) + PRIV_AG * (3 * len(PRIV_T) + 6) \
     + 4 \
-    + 3                                          # + slow / blocked / pass / restart timers (penalties, pass window)
+    + 3 + 1                                      # + slow / blocked / pass / restart timers (penalties, pass window)
                                                  # + task success state (12-06): progress ratio so far, the expert's
                                                  #   remaining share, contact so far (no bonus after any contact)
 CRITIC_OBS_DIM = OBS_DIM + PRIV_DIM
@@ -172,7 +172,19 @@ CRITIC_OBS_DIM = OBS_DIM + PRIV_DIM
 # v_max (limit x 1.2) the car coasts between ~9.6 and 10.1 (model: holds 10); low-speed (< 2 m/s) braking on 4-15 deg
 # grades errs +-0.2 m/s per decision (grade feedforward fades below 2 m/s; sim is flat).
 CHAIN = dict(a_min=-11.0, a_max=3.2, tau=0.07, launch_dead=0.25, hold_v=0.05, k_gain_slow=0.965, k_slow_v=6.0,
-             hard_brake=-5.0, tau_hard=0.15, tau_k=0.05, fresh_k=0.79)
+             hard_brake=-5.0, tau_hard=0.15, tau_k=0.05, fresh_k=0.79, grade_gain=0.78, ff_fade_v=2.0,
+             a_launch_min=0.15)
+# a_launch_min (12-06, CARLA eval of sim_v12 rl_00050: 170 / 204 TIMEOUT): with the eval's speed PI off
+# (actuation_speed_kp / ki 0), a command below ~0.15 m/s^2 at rest gives a throttle too small to move the zoox at
+# all (0.05 - 0.08 stood > 40 s; 0.2 launched in the 11-30 tests). minisim let it creep off after the dead time, so
+# the policies learned to "barely press" at rest.
+# Grade (12-06, user: minisim was flat, the campus is -26 .. +28 %): snu_taxi_actuation adds grade_gain x g sin(pitch)
+# to the commanded accel before the pedal map (fading out below ff_fade_v), the pedal limits act on that sum, and
+# gravity takes g sin(pitch) off what the car realizes: a = clip(a_cmd + ff, a_min, a_max) - g sin(pitch). Uphill a
+# small command no longer moves the car (+19 %: a_cmd 0.3 -> -0.1 at rest, the eval's G8 creep), downhill braking is
+# weaker. Pitch from the road height under the front / rear axle (tools/make_grade_map.py -> <town>_z.npy), SNU
+# windows only; other towns stay flat. Rolling back is not modelled (v >= 0).
+G_ACC, GRADE_CLIP = 9.81, 0.3
 # Fresh spawn (12-04, from the 11-30 measure_launch.py numbers above): a car just spawned (gear 0 -> 1) first moves
 # 4.2 / 1.75 / 0.95 / 0.75 / 0.6 s after a constant command a = 0.2 / 0.5 / 1 / 1.5 / 2.2; launch_dead + fresh_k / a
 # fits all five within 0.1 s (a restart after a stop: launch_dead + hold_v / a). Every eval episode and every CARLA
@@ -991,7 +1003,7 @@ class PlantEnv(VecEnv):
         dc = denom.clamp(min=1e-3)
         base += [torch.where(denom < 2.0, one, (self.acc["progress"] / dc).clamp(0.0, 1.0)),
                  ((b.expert_s_end[sc] - b.ego_s[sc, t.clamp(max=T - 1)]) / dc).clamp(0.0, 1.0),
-                 self.flag["collision"].float()]
+                 self.flag["collision"].float(), grade_sin(self) / 0.3]   # + road grade (12-06)
         raw = self.last_raw if hasattr(self, "last_raw") else torch.zeros(len(self.v), RAW_DIM, device=dev)
         if raw.shape[1] < RAW_DIM:
             raw = torch.zeros(len(self.v), RAW_DIM, device=dev)
@@ -1057,15 +1069,25 @@ class PlantEnv(VecEnv):
         # (12-05: uncapped, a 0.01-0.1 command meant 8-80 s at rest and RL learned to sit at the start)
         k_launch = torch.where(self.fresh, CHAIN["fresh_k"], CHAIN["hold_v"])
         a_l = torch.where(self.fresh, a.clamp(min=0.2), a.clamp(min=1e-3))
-        wait = rest & (a > 0) & (self.launch_t < CHAIN["launch_dead"] + k_launch / a_l)
+        wait = rest & (a > 0) & ((self.launch_t < CHAIN["launch_dead"] + k_launch / a_l) | (a < CHAIN["a_launch_min"]))
         self.launch_t = torch.where(rest & (a > 0), self.launch_t + dt, torch.zeros_like(a))
         tau = torch.where(a <= CHAIN["hard_brake"], CHAIN["tau_hard"], CHAIN["tau"])         # full brake builds slower
+        # grade: the actuation's feed-forward rides on the command, the pedal limits clip the sum (see GRADE)
+        gs = grade_sin(self) * G_ACC
+        ff = CHAIN["grade_gain"] * gs * (self.v / CHAIN["ff_fade_v"]).clamp(0.0, 1.0)
+        a = torch.where(a <= CHAIN["hard_brake"], a, (a + ff).clamp(CHAIN["a_min"], CHAIN["a_max"]))
         lag = self.a_real + (torch.where(wait, torch.zeros_like(a), a) - self.a_real) * (dt / (tau + dt))
         self.a_real = torch.where(rest & (a > 0) & ~wait, a, lag)          # launch: no lag after the dead time
+        self.grade_g = gs
         gain = torch.where(self.v < CHAIN["k_slow_v"], CHAIN["k_gain_slow"], 1.0)
         self.k_real = self.k_real + (u[:, 1] * gain - self.k_real) * (dt / (CHAIN["tau_k"] + dt))   # steering lag
         self.fresh = self.fresh & rest                                       # gone once the car has moved
-        return torch.stack([self.a_real / acs, self.k_real], 1)
+        a_out = self.a_real - gs                                             # gravity on what the pedals give
+        # at rest the stop-hold brake (0.18, ~2 m/s^2, holds 20 %) keeps the car until it launches: no rolling off a
+        # slope while waiting or braking, and an uphill launch that gravity outweighs stays put
+        held = rest & (wait | (a <= 0) | (a_out < 0))
+        a_out = torch.where(held, torch.zeros_like(a_out), a_out)
+        return torch.stack([a_out / acs, self.k_real], 1)
 
     def step(self, u):
         dev = self.device
@@ -1398,6 +1420,46 @@ def no_dropout(module):
 def is_snu(token):
     """Window from our SNU campus map collection (route folder "_Rep0_snu_eng_upper_drive_...")."""
     return "snu_eng_upper" in token.split("__")[1]
+
+
+def attach_grade(bank):
+    """bank.grade: (z map tensor, ox, oy, ppm, scenario origins (S, 2), has-z mask (S,)) for the chain's grade term,
+    cached on the bank; None when no window's town has a <town>_z.npy."""
+    if hasattr(bank, "grade"):
+        return bank.grade
+    from minisim.scenario import H5_DIR
+    import h5py
+    town = "snu_eng_upper"
+    path = os.path.join(H5_DIR, f"{town}_z.npy")
+    dev = bank.route.device
+    has = torch.tensor([p.meta.get("town") == town for p in bank.procs], dtype=torch.bool, device=dev)
+    if not os.path.exists(path) or not bool(has.any()):
+        bank.grade = None
+        return None
+    with h5py.File(os.path.join(H5_DIR, f"{town}.h5"), "r") as f:
+        ppm, (ox, oy) = float(f.attrs["pixels_per_meter"]), f.attrs["world_offset_in_meters"]
+    org = torch.tensor([p.meta.get("origin", [0.0, 0.0])[:2] for p in bank.procs], dtype=torch.float32, device=dev)
+    bank.grade = (torch.from_numpy(np.load(path)).to(dev), float(ox), float(oy), ppm, org, has)
+    return bank.grade
+
+
+def grade_sin(env):
+    """(N,) sin(pitch) of the ego (+ uphill) from the road height under the front / rear axle; 0 without a z map."""
+    g = attach_grade(env.bank)
+    if g is None:
+        return torch.zeros_like(env.v)
+    z, ox, oy, ppm, org, has = g
+    half = 1.25                                        # wheelbase 2.5 m / 2
+    c, s_ = torch.cos(env.yaw), torch.sin(env.yaw)
+    wx, wy = env.x + org[env.sc, 0], env.y + org[env.sc, 1]
+    H, W = z.shape
+
+    def zat(px, py):
+        ix = ((px - ox) * ppm).long().clamp(0, W - 1)
+        iy = ((py - oy) * ppm).long().clamp(0, H - 1)
+        return z[iy, ix]
+    slope = ((zat(wx + half * c, wy + half * s_) - zat(wx - half * c, wy - half * s_)) / (2 * half)).clamp(-GRADE_CLIP, GRADE_CLIP)
+    return torch.where(has[env.sc], slope / torch.sqrt(1 + slope ** 2), torch.zeros_like(slope))
 
 
 def window_start(tok):
