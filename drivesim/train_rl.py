@@ -38,6 +38,7 @@ ap.add_argument("--guide-min", type=float, default=0.01, help="guide weight floo
 ap.add_argument("--guide-decay", type=int, default=500, help="iterations of the linear guide decay")
 ap.add_argument("--guide-workers", type=int, default=14, help="sampling-planner processes for the guide")
 ap.add_argument("--guide-gpu", action="store_true", help="the batched GPU port of the planner (sampling_gpu.py)")
+ap.add_argument("--task-bonus", type=float, default=1.0, help="scale of the task-success bonus (plantsim.W_TASK, W_TASK_TOP); 0 = the v10d reward")
 ap.add_argument("--guide-every", type=int, default=2, help="guide reward every N decisions (x N, same expected sum)")
 ap.add_argument("--window-stride", type=int, default=0, help="keep windows starting every N source frames (40 = 10 s); 0 = all")
 # PPO settings follow the grasp / insertion runs (XHandHolidayPolicyFlowCfg in isaaclab3_newton
@@ -88,6 +89,7 @@ torch.manual_seed(0)
 
 cfg = SimConfig()
 guide = None
+P.W_TASK, P.W_TASK_TOP = P.W_TASK * A.task_bonus, P.W_TASK_TOP * A.task_bonus   # step() reads the module globals
 if A.guide > 0:                                     # fork the planner workers before the bank loads (RAM)
     from expert_guide import ExpertGuide, GpuExpertGuide
     guide = GpuExpertGuide() if A.guide_gpu else ExpertGuide(A.guide_workers)
