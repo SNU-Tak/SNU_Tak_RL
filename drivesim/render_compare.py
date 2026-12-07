@@ -93,6 +93,7 @@ cand = [k for k in range(len(ids)) if A.pick == "any"
         or (A.pick == "fail_first" and fail(runs[first][1][k]) and not fail(runs[last][1][k]))
         or (A.pick == "last_fails" and fail(runs[last][1][k]))]
 rng = np.random.default_rng(A.seed)
+torch.manual_seed(A.seed)
 pick = sorted(rng.choice(cand, size=min(A.n, len(cand)), replace=False).tolist()) if cand else []
 if A.tokens:                                       # repeated tokens = several random draws (fresh-spawn delay,
     pick = cand[:A.n] if cand else [0]              # reactive agents) of one scene; take the ones matching --pick

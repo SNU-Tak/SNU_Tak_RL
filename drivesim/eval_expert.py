@@ -4,8 +4,10 @@ conditions as plantsim.evaluate (logged start, safety projection, deploy chain w
 log replay and reactive traffic). Its command goes through the go channel (go = +1 when it commands a > 0), as the
 DAgger labels. Prints one JSON line: eval_snu / eval_snu_reactive (same metrics as train_rl's evals).
 
-  python eval_expert.py --data ../datasets/sim_v12h [--eval-range-only] [--limit 0] [--batch 256]
+  python eval_expert.py --data ../datasets/sim_v12h [--eval-range-only] [--limit 0] [--batch 512]
 """
+import random
+import numpy as np
 import argparse
 import json
 
@@ -20,9 +22,10 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--data", required=True)
 ap.add_argument("--eval-range-only", action="store_true")
 ap.add_argument("--limit", type=int, default=0)
-ap.add_argument("--batch", type=int, default=256)
+ap.add_argument("--batch", type=int, default=512)       # the hand-off bar (0.707) was measured with 512
 ap.add_argument("--device", default="cuda")
 A = ap.parse_args()
+torch.manual_seed(0); np.random.seed(0); random.seed(0)   # fixed seeds: the report tables come from these scripts
 cfg = SimConfig()
 toks = P.select_tokens(A.data, "snu", 0)
 if A.eval_range_only:

@@ -41,7 +41,7 @@ for name in midterm dagger_bc rl_guide rl_overtake final; do
 done
 if [ -z "$SKIP_PLANNER" ] && [ -n "$SAMPLING_PLANNER_ROOT" ] && [ ! -s "$OUT/planner.json" ]; then
   echo "== planner"
-  $PY eval_expert.py --data "$DATA" --eval-range-only --device "$DEVICE" 2>/dev/null | grep '^{' > "$OUT/planner.json"
+  $PY eval_expert.py --data "$DATA" --eval-range-only --batch 512 --device "$DEVICE" 2>/dev/null | grep '^{' > "$OUT/planner.json"
 fi
 if [ ! -s "$OUT/final_by_category.json" ]; then
   echo "== final, per category"

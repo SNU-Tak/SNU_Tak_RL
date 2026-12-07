@@ -1334,7 +1334,51 @@ def project_action(env, u, ttc_max=2.0, margin=1.0):   # binds on 0.3 % of logge
     need = (closing > 0.1) & (gap / closing.clamp(min=0.1) < ttc_max)
     a_cap = -closing ** 2 / (2 * (gap - margin).clamp(min=0.3))
     a = torch.where(need, a.minimum(a_cap.clamp(min=-acfg.accel_scale)), a)
+    if REAR_GUARD:
+        stop = torch.where(env.v < CHAIN["hold_v"], torch.zeros_like(a), torch.full_like(a, -RG_BRAKE))   # at rest: stay
+        a = torch.where(rear_merge_block(env, a), a.minimum(stop), a)
     return torch.stack([a / acfg.accel_scale, u[:, 1]], 1).clamp(-1.0, 1.0)
+
+
+# Rear-merge guard (12-07, eval bay departures Bmatd/Bpowerd: the policy launched into a non-reactive bus flow from
+# behind; corridor() only looks ahead). Off by default (the report's numbers are without it); PLANTSIM_REAR_GUARD=1.
+# ponytail: hand-tuned rule, not trained with; a learned yield (reward / DAgger on such scenes) is the real fix.
+REAR_GUARD = os.environ.get("PLANTSIM_REAR_GUARD", "0") == "1"
+RG_BRAKE = 2.5              # m/s^2 when blocked while rolling (a = 0 kept creeping into the lane at 0.6 m/s)
+RG_V, RG_H, RG_DT, RG_TTC, RG_LAT0 = 4.0, 4.0, 0.2, 3.0, 1.0
+
+
+def rear_merge_block(env, a=None):
+    """(B,) bool: TTC guard for agents behind / alongside (corridor() only sees ahead). The ego is predicted along its
+    route with accel max(a, A_LAUNCH) (its lateral offset fading out over the horizon), every vehicle that is not in
+    front of it (ego-frame x < half its length) and not straight behind in its own lane (|y| > RG_LAT0) at constant
+    velocity; a box overlap within RG_TTC s blocks positive accel while the ego is slow (< RG_V). A bus standing behind
+    gives no TTC until it moves; then the ego, still in its launch delay, is held."""
+    b, sc = env.bank, env.sc
+    ag, ok = env.agent_state()
+    c, s = torch.cos(env.yaw)[:, None], torch.sin(env.yaw)[:, None]
+    dx, dy = ag[..., 0] - env.x[:, None], ag[..., 1] - env.y[:, None]
+    lx, ly = dx * c + dy * s, -dx * s + dy * c
+    el, ew = b.ego_size[sc, 0], b.ego_size[sc, 1]
+    al, aw = b.agents_size[sc, :, 0], b.agents_size[sc, :, 1]
+    cand = ok & (b.agents_type[sc] != 1) & (lx < el[:, None] / 2) & (lx > -60.0) & (ly.abs() > RG_LAT0)
+    acc = torch.full_like(env.v, A_LAUNCH) if a is None else a.clamp(min=A_LAUNCH)
+    ts = torch.arange(1, round(RG_H / RG_DT) + 1, device=env.device, dtype=torch.float32) * RG_DT   # (K,)
+    # ponytail: 3 s at full accel. CARLA Bmatd/Bpowerd gap5 still fail: the ego merges ahead of a faster non-reactive
+    # bus pair 60+ m back that rear-ends it ~15 s later; an 8 s horizon with a cruise cap did not fix that and stopped
+    # the ego half out of the bay (Biceed). Needs a "never merge ahead of a faster vehicle" rule, not a longer TTC.
+    ds = env.v[:, None] * ts + 0.5 * acc[:, None] * ts ** 2                                      # (B, K)
+    rx, ry = route_points(b, sc, env.s[:, None] + ds)
+    qx, qy = route_points(b, sc, env.s[:, None] + ds + 0.5)       # heading by difference: the deploy node's bank has
+    ryaw = torch.atan2(qy - ry, qx - rx)                           # no route_yaw table
+    off = env.lat[:, None] * (1.0 - ts / RG_H)                                                    # + = left
+    ex, ey = rx - off * torch.sin(ryaw), ry + off * torch.cos(ryaw)
+    hit = torch.zeros_like(cand)
+    for k in range(len(ts)):
+        px, py = ag[..., 0] + ag[..., 3] * ts[k], ag[..., 1] + ag[..., 4] * ts[k]
+        hit |= obb_overlap(ex[:, k, None], ey[:, k, None], ryaw[:, k, None], el[:, None], ew[:, None],
+                           px, py, ag[..., 2], al, aw) & ts[k].le(RG_TTC)
+    return (env.v < RG_V) & (hit & cand).any(1)
 
 
 def go_rule(u, v, accel_scale=8.0):

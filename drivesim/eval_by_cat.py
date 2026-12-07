@@ -5,6 +5,8 @@ replay and reactive traffic. Also counts episodes the expert solves but the poli
 
   python eval_by_cat.py --data ../datasets/sim_v12h --ckpt ../runs/sim_v13e/rl/rl_00150.pt [--out x.json]
 """
+import random
+import numpy as np
 import argparse
 import collections
 import json
@@ -28,6 +30,7 @@ ap.add_argument("--hard-only", action="store_true", help="hard-scene windows onl
 ap.add_argument("--modes", default="replay,reactive")
 ap.add_argument("--max-windows", type=int, default=0)
 A = ap.parse_args()
+torch.manual_seed(0); np.random.seed(0); random.seed(0)   # fixed seeds: the report tables come from these scripts
 cfg = SimConfig()
 toks = [t for t in P.select_tokens(A.data, "snu", 0) if P.within_eval(t)]
 tr, va = P.route_split(toks)

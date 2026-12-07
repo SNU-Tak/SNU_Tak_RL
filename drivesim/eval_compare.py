@@ -4,6 +4,8 @@ with different code / obs layouts can be compared. --code picks the drivesim dir
     python eval_compare.py --code ../../plant2_v4code/drivesim --ckpt ../runs/sim_v4/rl/rl_00500.pt --data ../datasets/sim_v5
     python eval_compare.py --code . --ckpt ../runs/sim_v5/rl/rl_00500.pt --data ../datasets/sim_v5 --chain both
 Prints one JSON line per (chain setting): eval / eval_reactive / eval_snu / eval_snu_reactive + their mean score."""
+import random
+import numpy as np
 import argparse
 import inspect
 import json
@@ -23,6 +25,7 @@ A = ap.parse_args()
 sys.path.insert(0, os.path.abspath(A.code))      # before this file's own dir: that plantsim wins
 
 import torch  # noqa: E402
+torch.manual_seed(0); np.random.seed(0); random.seed(0)   # fixed seeds: the report tables come from these scripts
 import plantsim as P  # noqa: E402
 from minisim import SimConfig  # noqa: E402
 from minisim.data import load_subset  # noqa: E402
