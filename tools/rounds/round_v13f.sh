@@ -6,7 +6,7 @@
 #    leave the RL pool; 2) RL from the DAgger BC with a constant, sharper expert guide (0.03, sigma_a 0.1 = 0.8 m/s^2:
 #    hesitation costs) and collisions x1.5, BC anchor 0.05. Val set unchanged (eval-range), baselines 0.662 / 0.707.
 set -eo pipefail
-cd "$(dirname "$0")/../drivesim"
+cd "$(dirname "$0")/../../drivesim"
 PY=$HOME/miniconda3/envs/plant2/bin/python
 A=../runs/analysis_1207
 if [ ! -f $A/expert_fail_train.json ]; then

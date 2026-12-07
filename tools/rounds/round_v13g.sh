@@ -6,9 +6,9 @@
 # 2) BC fine-tune from the DAgger r2 BC on the original data + DAgger rounds 1-4, a larger DAgger share (0.5) and
 #    20k steps; pick_bc 5k..20k (chain on);
 # 3) RL from that BC with the sim_v13f settings (guide 0.03 constant, sigma_a 0.1, collisions x1.5, kl-min 0.05).
-# Usage: RL_BEST=../runs/sim_v13f/rl/rl_00150.pt tools/round_v13g.sh   Log: runs/sim_v13g/round.log
+# Usage: RL_BEST=../runs/sim_v13f/rl/rl_00150.pt tools/rounds/round_v13g.sh   Log: runs/sim_v13g/round.log
 set -eo pipefail
-cd "$(dirname "$0")/../drivesim"
+cd "$(dirname "$0")/../../drivesim"
 PY=$HOME/miniconda3/envs/plant2/bin/python
 R=../runs/sim_v13g; S=../runs/sim_v13; L=$R/round.log
 mkdir -p $R

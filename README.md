@@ -3,6 +3,9 @@
 SNU 관악 캠퍼스(윗공대–아랫공대) 로보택시의 주행 정책을 학습하는 저장소입니다.
 [PlanT 2.0](https://github.com/autonomousvision/plant2)을 기반으로 하며, 원본 사용법은 [README_PlanT2.md](README_PlanT2.md)에 있습니다.
 
+> **최종 보고서 (2026-12-07):** 최종 정책 `checkpoints/sim_v13h/sim_v13h_rl_00300.pt` (git LFS).
+> 보고서의 표와 GIF는 `tools/repro/reproduce.sh` 한 번으로 다시 만들 수 있습니다. 자세한 방법은 [REPRODUCE.md](REPRODUCE.md).
+
 ## 구성
 - **정책:** PlanT 2.0 객체 토큰 인코더(BERT-medium) + PolicyFlow 흐름 헤드. 5 Hz로 제어 (가속도 a, 곡률 κ)를 출력합니다.
 - **차량:** zoox 3.63 × 1.90 m, 대칭 4륜 조향 가정 (최대 곡률 0.46 1/m).
@@ -18,6 +21,12 @@ SNU 관악 캠퍼스(윗공대–아랫공대) 로보택시의 주행 정책을 
 | `drivesim/test_plantsim.py` | CPU 자체 점검 |
 | `drivesim/eval_clean.py`, `drivesim/render_plant.py` | 평가 / 주행 영상 |
 | `drivesim/rl_watchdog.sh` | RL 발산 감시 (value loss, KL) |
+| `drivesim/eval_compare.py`, `eval_expert.py`, `eval_by_cat.py` | 체크포인트 / sampling planner / 장면 종류별 closed-loop 평가 |
+| `drivesim/sampling_gpu.py`, `dagger_minisim.py`, `expert_guide.py` | GPU로 옮긴 sampling planner, DAgger 수집, RL expert guide |
+| `drivesim/render_compare.py`, `tools/recviz/` | 정책 비교 영상·GIF / CARLA 평가 기록의 top-view 영상 |
+| `tools/repro/` | 보고서 재현 ([REPRODUCE.md](REPRODUCE.md)) |
+| `tools/rounds/` | 라운드별 실제 학습 명령 (DAgger, sim_v13 f/g/h/i) |
+| `checkpoints/`, `docs/HANDOFF_*.md` | 인수인계한 체크포인트(git LFS)와 그 설명 |
 | `drivesim/minisim/` | 시뮬레이터. `scripts/extract_carla.py`는 CARLA 로그를 시나리오 창으로 변환 |
 | `third_party/policyflow/` | PolicyFlow 복사본 (EWMA PPO, BC 참조 KL 등 수정 포함, `ORIGIN.txt` 참고) |
 | `PlanT/` | PlanT 2.0 (+ PlanT-Flow 모델 `flow_model.py`, `config/model/PlanTFlow.yaml`) |

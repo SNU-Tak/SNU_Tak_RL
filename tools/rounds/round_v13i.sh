@@ -7,9 +7,9 @@
 # 2) BC fine-tune from CKPT's actor on DAgger r1-r5 (share 0.5, 10k), pick 5k / 10k
 # 3) RL with the guide (0.03, sigma_a 0.1), collisions x1.5, kl-min 0.05, boosted stays. Round h (guide / KL off) follows
 #    if the CARLA D3 spot check passes.
-# Usage: CKPT=../runs/sim_v13g/rl/rl_00050.pt tools/round_v13i.sh   Log: runs/sim_v13i/round.log
+# Usage: CKPT=../runs/sim_v13g/rl/rl_00050.pt tools/rounds/round_v13i.sh   Log: runs/sim_v13i/round.log
 set -eo pipefail
-cd "$(dirname "$0")/../drivesim"
+cd "$(dirname "$0")/../../drivesim"
 PY=$HOME/miniconda3/envs/plant2/bin/python
 R=../runs/sim_v13i; S=../runs/sim_v13; G=../runs/sim_v13g; L=$R/round.log
 mkdir -p $R

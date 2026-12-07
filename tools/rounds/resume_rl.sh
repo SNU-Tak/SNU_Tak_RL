@@ -1,11 +1,11 @@
 #!/bin/bash
 # Continue an RL run from one of its checkpoints (train_rl --resume: critic, optimizer, iteration count, KL schedule).
-# Usage: tools/resume_rl.sh <run> <ckpt iter> <until iter> [data] [rl args]
+# Usage: tools/rounds/resume_rl.sh <run> <ckpt iter> <until iter> [data] [rl args]
 #   e.g. tools/resume_rl.sh sim_v10d 500 800 ../datasets/sim_v10h "--intrude-curriculum 200 --pass-weight 3"
 # Backs up runs/<run>/rl/log.jsonl, keeps its lines up to <ckpt iter>, then starts tools/run_v9.sh as unit plant2-v9-chain
 # (waits for the GPU < 2 GB; the early stop is off until <until iter>). The end is logged as "v9 done (<run>)".
 set -e
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 RUN=$1; IT=$2; UNTIL=$3; DATA=${4:-../datasets/sim_v10h}; ARGS=${5:-"--intrude-curriculum 200 --pass-weight 3"}
 CK=$(printf "rl_%05d.pt" "$IT")
 [ -f "runs/$RUN/rl/$CK" ] || { echo "no runs/$RUN/rl/$CK"; exit 1; }

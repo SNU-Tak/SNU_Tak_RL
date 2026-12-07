@@ -4,7 +4,7 @@
 # data + every round's samples (train_bc --dagger). Round 1's samples come from unit plant2-dagger-r1 (BC 50k).
 # Stops the RL v3 unit before the first BC (GPU). Log: runs/sim_v12/dagger_rounds.log.
 set -e
-cd "$(dirname "$0")/../drivesim"
+cd "$(dirname "$0")/../../drivesim"
 PY=$HOME/miniconda3/envs/plant2/bin/python
 R=../runs/sim_v12; L=$R/dagger_rounds.log
 log() { echo "$(date '+%F %T') $*" >> $L; }

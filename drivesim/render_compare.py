@@ -35,6 +35,7 @@ ap.add_argument("--max-windows", type=int, default=0, help="random subset of the
 ap.add_argument("--tokens", nargs="*", default=None, help="render exactly these windows (no picking)")
 ap.add_argument("--dpi", type=int, default=100)
 ap.add_argument("--english", action="store_true", help="outcome labels in English")
+ap.add_argument("--gif", action="store_true", help="also write a GIF (Pillow, no ffmpeg needed)")
 A = ap.parse_args()
 os.makedirs(A.out, exist_ok=True)
 
@@ -162,6 +163,11 @@ def render(k):
         fig.savefig(os.path.join(tmp, f"{t:04d}.png"))
     plt.close(fig)
     out = os.path.join(A.out, f"snu_{A.pick}_{k:03d}.mp4")
+    if A.gif:                                                   # GIF for the report (5 fps = real time at 0.2 s)
+        from PIL import Image
+        fr = [Image.open(os.path.join(tmp, f"{t:04d}.png")).convert("P", palette=Image.ADAPTIVE)
+              for t in range(T + 8)]
+        fr[0].save(out[:-4] + ".gif", save_all=True, append_images=fr[1:], duration=200, loop=0, optimize=True)
     ff = os.environ.get("FFMPEG") or shutil.which("ffmpeg")
     if ff:
         subprocess.run([ff, "-y", "-loglevel", "error", "-framerate", "5", "-i", os.path.join(tmp, "%04d.png"),

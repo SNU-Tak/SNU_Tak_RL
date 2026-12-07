@@ -7,7 +7,7 @@
 # (user 12-06: stop DAgger when it plateaus, then RL) or MAX_ROUNDS; then RL from the best pick, campus windows only
 # (run_v9.sh, RUN=sim_v13d). Rounds already on disk are reused. Log: runs/sim_v13/dagger.log.
 set -eo pipefail
-cd "$(dirname "$0")/../drivesim"
+cd "$(dirname "$0")/../../drivesim"
 PY=$HOME/miniconda3/envs/plant2/bin/python
 R=../runs/sim_v13; L=$R/dagger.log
 MIN_GAIN=${MIN_GAIN:-0.02}; MAX_ROUNDS=${MAX_ROUNDS:-6}

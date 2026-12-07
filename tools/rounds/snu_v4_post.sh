@@ -4,7 +4,7 @@
 #   -> sim_v9h (+ hard scenes). Training (GPU) is started separately: DATA=../datasets/sim_v9h ./run_sim_pipeline.sh sim_v9
 set -e
 # (12-02: an older sim_v9h built from sim_v8 existed and was kept by the [ -d ] guard; it is now sim_v9h_from_v8)
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 D=datasets
 until grep -q "full done" $D/snu_v4_chain.log 2>/dev/null; do sleep 300; done
 export CUDA_VISIBLE_DEVICES=

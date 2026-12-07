@@ -6,7 +6,7 @@
 # Flags as the earlier extractions: PlanT default (sim_v3), SNU --contact-shrink 0.3 (snu_v4_sim).
 # Progress / done line: datasets/snu_v5_chain.log ("sim_v12h ready"). Training (GPU) is started separately.
 set -e
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 D=datasets; LOG=$PWD/$D/snu_v5_chain.log
 log() { echo "$(date '+%F %T') $*" >> $LOG; }
 export CUDA_VISIBLE_DEVICES=

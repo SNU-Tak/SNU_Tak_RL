@@ -2,7 +2,7 @@
 # User 12-06 23:20: the CPU baseline evals slowed the RL; instead pause sim_v13e at its iter-50 checkpoint, run the two
 # baselines (DAgger BC, expert) on the GPU on the same eval-range val set, then resume the RL from rl_00050.pt.
 # Log: runs/sim_v13e/pause_eval.log
-cd "$(dirname "$0")/../drivesim"
+cd "$(dirname "$0")/../../drivesim"
 PY=$HOME/miniconda3/envs/plant2/bin/python
 R=../runs/sim_v13e; L=$R/pause_eval.log
 log() { echo "$(date '+%F %T') $*" >> $L; }
