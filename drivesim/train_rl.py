@@ -42,6 +42,7 @@ ap.add_argument("--eval-range-only", action="store_true", help="drop hard scenes
 ap.add_argument("--guide-sig-a", type=float, default=0.0, help="expert_guide.SIG_A (0: keep 0.25)")
 ap.add_argument("--collision-scale", type=float, default=1.0, help="plantsim.COLL_MULT")
 ap.add_argument("--drop-tokens", default="", help="JSON list of tokens kept out of the RL training pool (e.g. hard scenes the expert fails)")
+ap.add_argument("--critic-init", default="", help="RL checkpoint whose critic starts this run (with --init = the same checkpoint)")
 ap.add_argument("--task-bonus", type=float, default=1.0, help="scale of the task-success bonus (plantsim.W_TASK, W_TASK_TOP); 0 = the v10d reward")
 ap.add_argument("--guide-every", type=int, default=2, help="guide reward every N decisions (x N, same expected sum)")
 ap.add_argument("--window-stride", type=int, default=0, help="keep windows starting every N source frames (40 = 10 s); 0 = all")
@@ -172,6 +173,9 @@ else:
     agent.set_bc_ref_model(copy.deepcopy(actor))
 
 start = 1
+if A.critic_init:                                   # continue from an RL checkpoint as a new run (12-07): its critic,
+    critic.load_state_dict(torch.load(A.critic_init, map_location=A.device)["critic"])   # fresh optimizer / iter count
+    print(f"critic from {A.critic_init}", flush=True)
 if A.resume:
     ck0 = torch.load(A.init, map_location=A.device)
     critic.load_state_dict(ck0["critic"])
