@@ -1,13 +1,13 @@
 # sim_v13h 체크포인트 인수인계 (2026-12-07 15:00, 최종 확정본, sim_v13i 대체)
 
-CARLA eval set v2(snu_taxi_eval)용 PlanT RL 체크포인트입니다. 아래 버전을 그대로 맞춰서 돌려 주세요. 12시에 보낸 sim_v13i를 대체하는 **최종 확정본**입니다. sim_v13i에서 이어서, expert guide와 BC KL을 빼고 RL을 250 iteration 더 학습했습니다. 버전 고정 방식은 같습니다.
+CARLA eval set v2(snu_taxi_eval)용 PlanT RL 체크포인트입니다. 아래 버전을 그대로 맞춰서 돌려 주세요. 12시에 보낸 sim_v13i를 대체하는 **최종 확정본**입니다. sim_v13i에서 이어서, expert guide와 BC KL을 빼고 RL을 300 iteration 더 학습했습니다. 버전 고정 방식은 같습니다.
 
 ## 1. 버전 (반드시 일치)
 
 | 항목 | 값 |
 |---|---|
-| 체크포인트 | `checkpoints/sim_v13h/sim_v13h_rl_00250.pt` (이 레포, git LFS, actor만 남긴 경량본) |
-| sha256 | `3b6ead281278c60e48e073ea76c4e16a500769d21e47e6be256672d2d55c121e` |
+| 체크포인트 | `checkpoints/sim_v13h/sim_v13h_rl_00300.pt` (이 레포, git LFS, actor만 남긴 경량본) |
+| sha256 | `26d2fb769c4ca2b1914efe51828d4cc0fd4b4f0c40b90336acc9754199f716b6` |
 | 학습 코드 (plant2_root) | SNU-Tak/SNU_Tak_RL `bev-history` 커밋 **`e93ebd8`** |
 | RL planner 노드 | SNU-Tak/snu_taxi_rl_planner 브랜치 `go-channel`, 커밋 **`74f6090`** (`74f6090ed39063cb4d7fc6a3303ef781f2e2a15c`) |
 
@@ -20,15 +20,15 @@ CARLA eval set v2(snu_taxi_eval)용 PlanT RL 체크포인트입니다. 아래 �
 git lfs install            # 처음 한 번
 git fetch origin && git checkout <이 문서가 들어간 커밋>
 git lfs pull               # 안 하면 .pt 자리에 포인터 텍스트(약 130 B)만 있음
-sha256sum checkpoints/sim_v13h/sim_v13h_rl_00250.pt
+sha256sum checkpoints/sim_v13h/sim_v13h_rl_00300.pt
 ```
 
 ## 2. arms.yaml 항목 예시
 
 ```yaml
   P9_sim_v13h:
-    checkpoint_path: <SNU_Tak_RL 경로>/checkpoints/sim_v13h/sim_v13h_rl_00250.pt
-    args: {planner: rl, rl_checkpoint: checkpoints/sim_v13h/sim_v13h_rl_00250.pt, plant2_root: <SNU_Tak_RL 경로>}
+    checkpoint_path: <SNU_Tak_RL 경로>/checkpoints/sim_v13h/sim_v13h_rl_00300.pt
+    args: {planner: rl, rl_checkpoint: checkpoints/sim_v13h/sim_v13h_rl_00300.pt, plant2_root: <SNU_Tak_RL 경로>}
 ```
 `rl_python`은 각자 환경의 plant2 venv입니다. 실행은 README의 `harness/run_all.sh OUT_DIR P9_sim_v13h`와 같습니다.
 
@@ -55,11 +55,12 @@ SNU 검증 창 3,520개(평가 범위), log replay와 reactive 평균입니다. 
 | DAgger BC | 0.662 | 0.749 | 0.060 | 0.010 |
 | expert (sampling planner, minisim) | 0.707 | 0.751 | 0.028 | 0.001 |
 | sim_v13i (12시에 보낸 것) | 0.689 | 0.769 | 0.050 | 0.007 |
-| **이 체크포인트 (sim_v13h RL 250)** | **0.708** | **0.788** | 0.059 | 0.005 |
+| sim_v13h RL 250 | 0.708 | 0.788 | 0.059 | 0.005 |
+| **이 체크포인트 (sim_v13h RL 300)** | **0.718** | **0.793** | 0.054 | 0.004 |
 
 ## 5. CARLA 점검 (이쪽, GPU=0, config 10개)
 
-| | sim_v13g | sim_v13i | **sim_v13h (이것)** |
+| | sim_v13g | sim_v13i | **sim_v13h RL 300 (이것)** |
 |---|---|---|---|
 | G6 D3 / G7 D3 (멈춘 앞차 추월) | STALL / STALL | SUCCESS | **SUCCESS** |
 | G6 / G7 / G8 기본 | SUCCESS | SUCCESS | **SUCCESS** |
@@ -67,4 +68,4 @@ SNU 검증 창 3,520개(평가 범위), log replay와 reactive 평균입니다. 
 | 합계 | 7 / 10 | 10 / 10 | **10 / 10** |
 
 - 두 에피소드에 판정기의 "CHECK VIDEO: box contact" 표시가 있지만, README대로 표시일 뿐 라벨은 SUCCESS입니다.
-- 같은 라운드의 100 iteration은 주차 차량을 스쳐 6/10이었습니다. 250 iteration에서 해결됐습니다.
+- 같은 라운드의 100 iteration은 주차 차량을 스쳐 6/10이었고, 250과 300은 10/10입니다.
