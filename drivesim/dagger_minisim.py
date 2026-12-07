@@ -77,10 +77,16 @@ def main():
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--max-windows", type=int, default=12000)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--brake-cand", type=float, default=0.0)
+    ap.add_argument("--brake-stay", type=float, default=0.0)
+    ap.add_argument("--brake-crawl", type=float, default=-1.0)
     ap.add_argument("--eval-range-only", action="store_true", help="hard scenes beyond the eval set out (plantsim.within_eval)")
     ap.add_argument("--drop-tokens", default="", help="JSON list of tokens to leave out (e.g. hard scenes the expert fails)")
     A = ap.parse_args()
     torch.manual_seed(A.seed)
+    P.BRAKE_CAND = A.brake_cand or P.BRAKE_CAND             # more stop-and-stay leads (12-07, the eval's D3: overtake)
+    P.BRAKE_STAY = A.brake_stay or P.BRAKE_STAY
+    P.BRAKE_CRAWL = P.BRAKE_CRAWL if A.brake_crawl < 0 else A.brake_crawl
     rng = np.random.default_rng(A.seed)
     cfg = SimConfig()
     toks = P.select_tokens(A.data, "snu")

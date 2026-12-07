@@ -43,6 +43,9 @@ ap.add_argument("--guide-sig-a", type=float, default=0.0, help="expert_guide.SIG
 ap.add_argument("--collision-scale", type=float, default=1.0, help="plantsim.COLL_MULT")
 ap.add_argument("--drop-tokens", default="", help="JSON list of tokens kept out of the RL training pool (e.g. hard scenes the expert fails)")
 ap.add_argument("--critic-init", default="", help="RL checkpoint whose critic starts this run (with --init = the same checkpoint)")
+ap.add_argument("--brake-cand", type=float, default=0.0, help="plantsim.BRAKE_CAND (0: keep); stop-and-stay leads (12-07, D3)")
+ap.add_argument("--brake-stay", type=float, default=0.0, help="plantsim.BRAKE_STAY (0: keep)")
+ap.add_argument("--brake-crawl", type=float, default=-1.0, help="plantsim.BRAKE_CRAWL (-1: keep)")
 ap.add_argument("--task-bonus", type=float, default=1.0, help="scale of the task-success bonus (plantsim.W_TASK, W_TASK_TOP); 0 = the v10d reward")
 ap.add_argument("--guide-every", type=int, default=2, help="guide reward every N decisions (x N, same expected sum)")
 ap.add_argument("--window-stride", type=int, default=0, help="keep windows starting every N source frames (40 = 10 s); 0 = all")
@@ -96,6 +99,9 @@ cfg = SimConfig()
 guide = None
 P.W_TASK, P.W_TASK_TOP = P.W_TASK * A.task_bonus, P.W_TASK_TOP * A.task_bonus   # step() reads the module globals
 P.COLL_MULT = A.collision_scale
+P.BRAKE_CAND = A.brake_cand or P.BRAKE_CAND
+P.BRAKE_STAY = A.brake_stay or P.BRAKE_STAY
+P.BRAKE_CRAWL = P.BRAKE_CRAWL if A.brake_crawl < 0 else A.brake_crawl
 if A.guide > 0:                                     # fork the planner workers before the bank loads (RAM)
     from expert_guide import ExpertGuide, GpuExpertGuide
     guide = GpuExpertGuide() if A.guide_gpu else ExpertGuide(A.guide_workers)
