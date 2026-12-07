@@ -34,6 +34,7 @@ ap.add_argument("--limit", type=int, default=0, help="unused (kept for old comma
 ap.add_argument("--max-windows", type=int, default=0, help="random subset of the val windows to pick clips from")
 ap.add_argument("--tokens", nargs="*", default=None, help="render exactly these windows (no picking)")
 ap.add_argument("--dpi", type=int, default=100)
+ap.add_argument("--english", action="store_true", help="outcome labels in English")
 A = ap.parse_args()
 os.makedirs(A.out, exist_ok=True)
 
@@ -98,6 +99,9 @@ print(f"{len(ids)} SNU val windows, {len(cand)} match --pick {A.pick}; rendering
 
 
 def outcome(r):
+    if A.english:
+        return ("At-fault collision" if r["at_fault"] else "Collision" if r["collision"] else "Off-road" if r["offroad"] else
+                "Goal reached" if r["goal"] else "Timeout")
     return ("과실 충돌" if r["at_fault"] else "충돌" if r["collision"] else "도로 이탈" if r["offroad"] else
             "목표 도달" if r["goal"] else "시간 초과")
 
