@@ -30,15 +30,24 @@ ap.add_argument("--n", type=int, default=3)
 ap.add_argument("--out", required=True)
 ap.add_argument("--device", default="cuda")
 ap.add_argument("--seed", type=int, default=0)
-ap.add_argument("--limit", type=int, default=0, help="first N windows of --data (smoke tests)")
+ap.add_argument("--limit", type=int, default=0, help="unused (kept for old command lines)")
+ap.add_argument("--max-windows", type=int, default=0, help="random subset of the val windows to pick clips from")
+ap.add_argument("--tokens", nargs="*", default=None, help="render exactly these windows (no picking)")
+ap.add_argument("--dpi", type=int, default=100)
 A = ap.parse_args()
 os.makedirs(A.out, exist_ok=True)
 
 cfg = SimConfig()
-bank = load_subset(A.data, P.select_tokens(A.data, "plant_snu", A.limit), cfg, device=A.device)
+toks = [t for t in P.select_tokens(A.data, "snu", 0) if P.within_eval(t)]     # 12-07: SNU eval-range val windows only
+_, va = P.route_split(toks)                                                     # (train_rl's split), loaded alone (RAM)
+sel = [toks[i] for i in va]
+if A.tokens:
+    sel = list(A.tokens)
+elif A.max_windows and len(sel) > A.max_windows:
+    sel = sorted(np.random.default_rng(A.seed).choice(sel, A.max_windows, replace=False).tolist())
+bank = load_subset(A.data, sel, cfg, device=A.device, verbose=False)
 P.use_ego_size(bank)
-tr, va = P.route_split(bank.tokens)
-ids = [i for i in P.moving_ids(bank, va) if P.is_snu(bank.tokens[i])]
+ids = list(range(len(bank.tokens))) if A.tokens else P.moving_ids(bank, list(range(len(bank.tokens))))
 
 
 @torch.no_grad()
@@ -57,7 +66,8 @@ def rollout(actor, ids):
         ag, av = ag[..., :5].cpu().numpy(), av.cpu().numpy()
         for e in torch.nonzero(alive).flatten().tolist():
             frames[e].append((st[e], ag[e], av[e]))
-        u, _ = actor.sample(torch.zeros(len(ids), 2, device=env.device), obs["actor_observations"], n_samples=len(ids))
+        u, _ = actor.sample(torch.zeros(len(ids), P.act_dim(actor), device=env.device), obs["actor_observations"],
+                            n_samples=len(ids))
         obs, _, _, info = env.step(u)
         if "episodes" in info:
             ep = info["episodes"]
@@ -82,6 +92,8 @@ cand = [k for k in range(len(ids)) if A.pick == "any"
         or (A.pick == "last_fails" and fail(runs[last][1][k]))]
 rng = np.random.default_rng(A.seed)
 pick = sorted(rng.choice(cand, size=min(A.n, len(cand)), replace=False).tolist()) if cand else []
+if A.tokens:                                       # repeated tokens = several random draws (fresh-spawn delay,
+    pick = cand[:A.n] if cand else [0]              # reactive agents) of one scene; take the ones matching --pick
 print(f"{len(ids)} SNU val windows, {len(cand)} match --pick {A.pick}; rendering {pick}")
 
 
@@ -94,7 +106,7 @@ def render(k):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from matplotlib.patches import Polygon
+    from matplotlib.patches import Circle, Polygon
     from minisim.fonts import setup_korean_font
     setup_korean_font()
     i = ids[k]
@@ -102,12 +114,13 @@ def render(k):
     img, ext = road_image(p)
     L, W = float(bank.ego_size[i, 0]), float(bank.ego_size[i, 1])
     sz = bank.agents_size[i].cpu().numpy()
+    walker = (bank.agents_type[i] == 1).cpu().numpy()
     elog = bank.ego_log[i].cpu().numpy()
     goal = runs[names[-1]][2][k]
     T = max(len(runs[n][0][k]) for n in names)
     tmp = os.path.join(A.out, f"_frames_{k}")
     os.makedirs(tmp, exist_ok=True)
-    fig, axs = plt.subplots(1, len(names), figsize=(6.4 * len(names), 5.2), dpi=100)
+    fig, axs = plt.subplots(1, len(names), figsize=(6.4 * len(names), 5.2), dpi=A.dpi)
     axs = np.atleast_1d(axs)
     for t in range(T + 8):                                      # hold the last frame ~1.5 s
         for col, (ax, n) in enumerate(zip(axs, names)):
@@ -118,7 +131,9 @@ def render(k):
             ax.clear()
             ax.imshow(img, origin="lower", extent=ext, interpolation="nearest", zorder=0)
             for j in range(len(av)):
-                if av[j]:
+                if av[j] and walker[j]:                         # walkers: large bright discs (readable on a slide)
+                    ax.add_patch(Circle((ag[j, 0], ag[j, 1]), 1.1, fc="#FF6A00", ec="black", lw=1.5, zorder=5))
+                elif av[j]:
                     big = sz[j, 0] > 9
                     ax.add_patch(Polygon(_corners(ag[j, 0], ag[j, 1], ag[j, 2], sz[j, 0], sz[j, 1]), closed=True,
                                          fc="#8C7A5B" if big else AGENT, ec="white", lw=0.6, zorder=3))
@@ -138,7 +153,7 @@ def render(k):
             ax.set_xticks([])
             ax.set_yticks([])
             ax.set_title(f"{n}   {min(t, len(fr) - 1) * 0.2:4.1f} s   {v * 3.6:4.1f} km/h"
-                         + (f"   [{outcome(r)}]" if ended else ""), color=c if col else INK, fontsize=12)
+                         + (f"   [{outcome(r)}]" if ended else ""), color=c if col else INK, fontsize=15)
         fig.tight_layout()
         fig.savefig(os.path.join(tmp, f"{t:04d}.png"))
     plt.close(fig)
