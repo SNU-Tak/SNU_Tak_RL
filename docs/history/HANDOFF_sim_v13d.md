@@ -8,11 +8,11 @@ CARLA eval set v2(snu_taxi_eval)용 PlanT RL 체크포인트입니다. 아래 �
 |---|---|
 | 체크포인트 | `checkpoints/sim_v13d/sim_v13d_rl_00050.pt` (이 레포, git LFS) |
 | sha256 | `0af583a49ea26b8395a3818c2dd8ce4666838d557da0f252531660e57ac42230` |
-| 학습 코드 (plant2_root) | SNU-Tak/SNU_Tak_RL `bev-history` 커밋 **`c13a12c`** (`c13a12cf4c818e7d21e2db8934df24af94313b76`) |
+| 학습 코드 (plant2_root) | SNU-Tak/SNU_Tak_RL `main` 커밋 **`c13a12c`** (`c13a12cf4c818e7d21e2db8934df24af94313b76`) |
 | RL planner 노드 | SNU-Tak/snu_taxi_rl_planner 브랜치 `go-channel`, 커밋 **`74f6090`** (`74f6090ed39063cb4d7fc6a3303ef781f2e2a15c`) |
 
 - 이 문서와 체크포인트를 넣은 커밋은 `c13a12c` 위에 문서와 체크포인트만 추가한 것이라, drivesim 코드는 `c13a12c`와 같습니다. 이 커밋을 체크아웃해도 됩니다.
-- `bev-history`의 이후 커밋으로 돌리면 결과가 달라질 수 있습니다.
+- `main`의 이후 커밋으로 돌리면 결과가 달라질 수 있습니다.
 - **노드는 `74f6090`이 꼭 필요합니다.** 이 체크포인트는 action이 3차원이라, 이전 노드로 돌리면 shape 오류가 나거나 출발을 하지 않습니다.
 
 체크포인트 받기:
