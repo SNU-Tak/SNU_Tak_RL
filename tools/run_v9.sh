@@ -4,7 +4,7 @@
 # Env: RESUME=rl_XXXXX.pt (continue runs/$RUN/rl from that checkpoint: train_rl --resume), RUN (sim_v9), DATA (../datasets/sim_v9h), SKIP_BC=1 (RL from runs/$RUN/bc/last.pt), BC_ARGS / RL_ARGS (extra train_bc / train_rl args), ES_MIN / ES_PAT / ES_FROM (early stop 500 / 200, best counted from iter ES_FROM), BC_PICK=1
 cd "$(dirname "$0")/../drivesim"
 RUN=${RUN:-sim_v9}
-PY=$HOME/miniconda3/envs/plant2/bin/python
+PY=${PY:-python}
 L=../runs/v9_chain.log
 log() { echo "$(date '+%F %T') $*" >> $L; }
 until [ "$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1)" -lt 2000 ]; do sleep 30; done

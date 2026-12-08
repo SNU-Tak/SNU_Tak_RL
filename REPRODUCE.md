@@ -19,7 +19,7 @@ tools/repro/reproduce.sh                 # 결과: results/repro/
 |---|---|---|
 | 1 | 평가 창 4,457개(SNU 캠퍼스, 학습에 쓰지 않은 경로)를 `datasets/sim_v12h_eval`에 풂 | |
 | 2 | 단계별 체크포인트 5개를 시뮬레이터에서 평가. 배포 체인 켬(출발 임계값, 경사), 로그 재생 + 반응형 교통, eval 범위 안의 3,520 창 | `results/repro/<name>.json` |
-| 3 | sampling planner(A0)를 같은 창에서 평가 (`SAMPLING_PLANNER_ROOT`가 있을 때만) | `planner.json` |
+| 3 | sampling planner(A0)를 같은 창에서 평가 (`tools/get_planner.sh`를 돌렸을 때만) | `planner.json` |
 | 4 | 표와 최종 정책의 장면 종류별 분해 | `tables.md`, `final_by_category.json` |
 | 5 | 같은 장면에서 mid-term vs 최종 정책 GIF | `gif/*.gif` |
 
@@ -33,8 +33,9 @@ tools/repro/reproduce.sh                 # 결과: results/repro/
 | + 추월 (멈춘 앞차 장면 8배) | `checkpoints/sim_v13i/sim_v13i_rl_00050.pt` |
 | + guide / KL 없는 RL (최종) | `checkpoints/sim_v13h/sim_v13h_rl_00300.pt` |
 
-- planner 행까지 만들려면 `snu_taxi_sampling_planner`, `snu_taxi_offline_route`, `snu_taxi_actuation`이 들어 있는 폴더를
-  `SAMPLING_PLANNER_ROOT=/path/to/src tools/repro/reproduce.sh`처럼 넘깁니다 (SNU-Tak/snu_taxi 작업공간의 `src`).
+- planner 행까지 만들려면 먼저 `tools/get_planner.sh`를 한 번 돌립니다. sampling planner, actuation, offline route, eval 저장소를
+  보고서 때의 커밋으로 `third_party/snu_taxi/`에 받아 오고, `reproduce.sh`가 이 폴더를 자동으로 씁니다.
+  다른 곳에 받아 둔 경우는 `SAMPLING_PLANNER_ROOT=/path/to/src tools/repro/reproduce.sh`처럼 넘깁니다.
 - 옵션: `SKIP_PLANNER=1`, `SKIP_GIF=1`, `DEVICE=cpu`(느림). 이미 있는 JSON은 건너뛰므로 중간에 끊겨도 다시 실행하면 이어집니다.
 - 시드가 고정되어 있어 같은 GPU에서는 보고서 값이 그대로 나옵니다 (확인: mid-term strict 0.447).
   GPU 종류가 다르면 소수 셋째 자리가 조금 다를 수 있습니다.

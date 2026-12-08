@@ -10,7 +10,7 @@
 # Usage: CKPT=../runs/sim_v13g/rl/rl_00050.pt tools/rounds/round_v13i.sh   Log: runs/sim_v13i/round.log
 set -eo pipefail
 cd "$(dirname "$0")/../../drivesim"
-PY=$HOME/miniconda3/envs/plant2/bin/python
+PY=${PY:-python}
 R=../runs/sim_v13i; S=../runs/sim_v13; G=../runs/sim_v13g; L=$R/round.log
 mkdir -p $R
 log() { echo "$(date '+%F %T') $*" >> $L; }

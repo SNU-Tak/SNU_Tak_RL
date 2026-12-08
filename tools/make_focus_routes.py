@@ -14,6 +14,7 @@ Needs no server: the map comes from the eval's cached OpenDRIVE.
 """
 import argparse
 import glob
+import os
 import random
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -26,7 +27,7 @@ from agents.navigation.global_route_planner import GlobalRoutePlanner
 
 WEATHER = dict(cloudiness="5.0", precipitation="0.0", precipitation_deposits="0.0", wetness="0.0",
                wind_intensity="10.0", sun_azimuth_angle="-1.0", sun_altitude_angle="45.0", fog_density="2.0")
-EVAL = "/home/ym/git_branch/snu_tak_org/snu_taxi_eval"
+EVAL = os.environ.get("SNU_TAXI_EVAL", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "third_party", "snu_taxi", "snu_taxi_eval"))
 
 
 def walk(wp, dist, back, rng, step=2.0):

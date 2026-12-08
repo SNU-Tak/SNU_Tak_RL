@@ -9,7 +9,7 @@ LOG=${1:?usage: rl_watchdog.sh <log.jsonl> [max_min]}
 MAX_MIN=${2:-110}
 VLOSS_MAX=${VLOSS_MAX:-1.0}
 KL_MAX=${KL_MAX:-1.0}
-PY=~/miniconda3/envs/plant2/bin/python
+PY=${PY:-python}
 UNIT=${UNIT:-sim_v1_rl}
 end=$(( $(date +%s) + MAX_MIN * 60 ))
 while [ "$(date +%s)" -lt "$end" ]; do

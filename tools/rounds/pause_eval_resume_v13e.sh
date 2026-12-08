@@ -3,7 +3,7 @@
 # baselines (DAgger BC, expert) on the GPU on the same eval-range val set, then resume the RL from rl_00050.pt.
 # Log: runs/sim_v13e/pause_eval.log
 cd "$(dirname "$0")/../../drivesim"
-PY=$HOME/miniconda3/envs/plant2/bin/python
+PY=${PY:-python}
 R=../runs/sim_v13e; L=$R/pause_eval.log
 log() { echo "$(date '+%F %T') $*" >> $L; }
 until [ -f $R/rl/rl_00050.pt ] && grep -q '"iter": 50,.*eval_snu' $R/rl/log.jsonl 2>/dev/null; do sleep 20; done

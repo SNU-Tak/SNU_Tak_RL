@@ -7,7 +7,7 @@
 #    hesitation costs) and collisions x1.5, BC anchor 0.05. Val set unchanged (eval-range), baselines 0.662 / 0.707.
 set -eo pipefail
 cd "$(dirname "$0")/../../drivesim"
-PY=$HOME/miniconda3/envs/plant2/bin/python
+PY=${PY:-python}
 A=../runs/analysis_1207
 if [ ! -f $A/expert_fail_train.json ]; then
   $PY eval_by_cat.py --data ../datasets/sim_v12h --ckpt expert --split train --hard-only --modes reactive \

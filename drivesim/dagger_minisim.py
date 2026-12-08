@@ -25,7 +25,7 @@ import plantsim as P
 from minisim import SimConfig
 from minisim.data import load_subset
 
-ROOT = os.environ.get("SAMPLING_PLANNER_ROOT", "/home/ym/git_branch/snu_tak_org")
+ROOT = os.environ.get("SAMPLING_PLANNER_ROOT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "third_party", "snu_taxi"))
 MAP_DIR = f"{ROOT}/snu_taxi_offline_route/snu_taxi_offline_map/assets/snu_upper_eng_v1_sp"   # = the eval's map_dir
 
 

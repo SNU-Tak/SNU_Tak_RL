@@ -12,7 +12,7 @@ import sys
 import numpy as np
 import yaml
 
-ORG = os.environ.get("SAMPLING_PLANNER_ROOT", "/home/ym/git_branch/snu_tak_org")
+ORG = os.environ.get("SAMPLING_PLANNER_ROOT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "third_party", "snu_taxi"))
 sys.path.insert(0, f"{ORG}/snu_taxi_actuation")
 from snu_taxi_actuation.actuation import Actuator, ActuationConfig  # noqa: E402
 

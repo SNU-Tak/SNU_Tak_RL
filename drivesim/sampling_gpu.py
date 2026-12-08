@@ -12,12 +12,17 @@ import sys
 import numpy as np
 import torch
 
-ROOT = "/home/ym/git_branch/snu_tak_org"
+import os
+
+# snu_taxi_sampling_planner / snu_taxi_actuation / snu_taxi_offline_route checkouts (tools/get_planner.sh)
+ROOT = os.environ.get("SAMPLING_PLANNER_ROOT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "third_party", "snu_taxi"))
+if not os.path.isdir(f"{ROOT}/snu_taxi_sampling_planner"):
+    raise ImportError(f"sampling planner not found under {ROOT}: run tools/get_planner.sh or set SAMPLING_PLANNER_ROOT")
 sys.path[:0] = [f"{ROOT}/snu_taxi_sampling_planner", f"{ROOT}/snu_taxi_actuation"]
 from snu_taxi_sampling_planner.geometry import RefLine  # noqa: E402
 from snu_taxi_sampling_planner.planner import Params  # noqa: E402
 
-F = torch.float32 if __import__("os").environ.get("SAMPLING_GPU_F32") == "1" else torch.float64
+F = torch.float32 if os.environ.get("SAMPLING_GPU_F32") == "1" else torch.float64
 INF = float("inf")
 
 

@@ -5,8 +5,8 @@
 # 1. unpacks the 4,457 held-out campus windows (data/repro/sim_v12h_eval_windows.tar, git LFS) to datasets/sim_v12h_eval
 # 2. evaluates every checkpoint of the report's stage table in the simulator (deploy chain on: launch threshold, grades;
 #    log replay and reactive traffic; strict = goal reached, no collision, no off-road)  -> results/repro/<name>.json
-# 3. evaluates the sampling planner (A0) on the same windows, if SAMPLING_PLANNER_ROOT points at a folder holding
-#    snu_taxi_sampling_planner, snu_taxi_offline_route and snu_taxi_actuation             -> results/repro/planner.json
+# 3. evaluates the sampling planner (A0) on the same windows, if tools/get_planner.sh was run (or SAMPLING_PLANNER_ROOT
+#    points at a folder holding snu_taxi_sampling_planner, snu_taxi_offline_route and snu_taxi_actuation)             -> results/repro/planner.json
 # 4. writes the tables (results/repro/tables.md) and the per-category breakdown of the final policy
 # 5. renders the qualitative clips: mid-term vs final policy on the same scene (results/repro/gif/*.gif)
 # The CARLA eval-set-v2 numbers come from the snu_taxi_eval harness (see REPRODUCE.md); they are not rerun here.
@@ -40,6 +40,7 @@ for name in midterm dagger_bc rl_guide rl_overtake final; do
   $PY eval_compare.py --code . --ckpt "${CK[$name]}" --data "$DATA" --sources snu --chain on --eval-range-only \
       --device "$DEVICE" 2> "$OUT/$name.log" | grep '^{' > "$OUT/$name.json" || fail "$name"
 done
+[ -z "$SAMPLING_PLANNER_ROOT" ] && [ -d "$ROOT/third_party/snu_taxi/snu_taxi_sampling_planner" ] && export SAMPLING_PLANNER_ROOT=$ROOT/third_party/snu_taxi
 if [ -z "$SKIP_PLANNER" ] && [ -n "$SAMPLING_PLANNER_ROOT" ] && [ ! -s "$OUT/planner.json" ]; then
   echo "== planner"
   $PY eval_expert.py --data "$DATA" --eval-range-only --batch 512 --device "$DEVICE" 2> "$OUT/planner.log" | grep '^{' > "$OUT/planner.json" || fail planner

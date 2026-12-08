@@ -9,7 +9,7 @@
 # Usage: RL_BEST=../runs/sim_v13f/rl/rl_00150.pt tools/rounds/round_v13g.sh   Log: runs/sim_v13g/round.log
 set -eo pipefail
 cd "$(dirname "$0")/../../drivesim"
-PY=$HOME/miniconda3/envs/plant2/bin/python
+PY=${PY:-python}
 R=../runs/sim_v13g; S=../runs/sim_v13; L=$R/round.log
 mkdir -p $R
 log() { echo "$(date '+%F %T') $*" >> $L; }

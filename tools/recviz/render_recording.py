@@ -132,7 +132,7 @@ plt.close(fig)
 enc = ["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(A.fps), "-i", os.path.join(tmp, "%05d.png"),
        "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p", os.path.abspath(A.out)]
 if not shutil.which("ffmpeg"):                         # no host ffmpeg: the eval image's (/home and /tmp mounted)
-    enc = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-v", "/home/ym:/home/ym", "-v", "/tmp:/tmp",
+    enc = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{os.path.expanduser('~')}:{os.path.expanduser('~')}", "-v", "/tmp:/tmp",
            "snu-taxi-eval:humble"] + enc
 subprocess.run(enc, check=True)
 shutil.rmtree(tmp)

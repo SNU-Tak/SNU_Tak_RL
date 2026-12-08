@@ -8,14 +8,15 @@
 Log: runs/round_chain.log. Every step is skipped when its output already exists, so a restart resumes."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNS = os.path.join(HERE, "..", "runs")
-PY = "/home/ym/miniconda3/envs/plant2/bin/python"
-FFMPEG = "/home/ym/miniconda3/envs/isaac_curobo/lib/python3.11/site-packages/imageio_ffmpeg/binaries/ffmpeg-linux-x86_64-v7.0.2"
+PY = sys.executable
+FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
 V4 = ("../../plant2_v4code/drivesim", "../runs/sim_v4/rl/rl_00500.pt")
 DATA = os.environ.get("ROUND_DATA", "../datasets/sim_v5")   # sim_v8: SNU re-extracted (stuck ends kept, contact shrink 0.3)
 COMMON = ["--data", DATA, "--sources", "plant_snu", "--snu-buses", "0"]

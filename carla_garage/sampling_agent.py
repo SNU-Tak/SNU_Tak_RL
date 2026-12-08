@@ -17,7 +17,7 @@ from srunner.scenariomanager.timer import GameTime
 from data_agent import DataAgent
 from deploy_chain import DeployChain
 
-_ROOT = os.environ.get("SAMPLING_PLANNER_ROOT", "/home/ym/git_branch/snu_tak_org")
+_ROOT = os.environ.get("SAMPLING_PLANNER_ROOT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "third_party", "snu_taxi"))
 sys.path[:0] = [f"{_ROOT}/snu_taxi_sampling_planner", f"{_ROOT}/snu_taxi_actuation"]
 from snu_taxi_sampling_planner.planner import SamplingPlanner, Params  # noqa: E402
 from snu_taxi_sampling_planner.drivable import DrivableGrid  # noqa: E402

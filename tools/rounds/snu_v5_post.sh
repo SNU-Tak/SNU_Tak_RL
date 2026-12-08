@@ -10,7 +10,7 @@ cd "$(dirname "$0")/../.."
 D=datasets; LOG=$PWD/$D/snu_v5_chain.log
 log() { echo "$(date '+%F %T') $*" >> $LOG; }
 export CUDA_VISIBLE_DEVICES=
-PY=$HOME/miniconda3/envs/plant2/bin/python
+PY=${PY:-python}
 cd drivesim
 X="minisim/scripts/extract_carla.py --stride 20 --workers ${WORKERS:-6}"
 [ -d ../$D/plant_s20 ] || { $PY $X --data ../$D/PlanT_2_dataset/data --out ../$D/plant_s20.tmp && mv ../$D/plant_s20.tmp ../$D/plant_s20; log "plant_s20: $(ls ../$D/plant_s20 | wc -l)"; }

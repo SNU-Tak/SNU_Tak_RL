@@ -17,7 +17,7 @@ import h5py
 import numpy as np
 import yaml
 
-EVAL = "/home/ym/git_branch/snu_ws_humble/src/snu_taxi_eval"
+EVAL = os.environ.get("SNU_TAXI_EVAL", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "third_party", "snu_taxi", "snu_taxi_eval"))
 H5_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "carla_garage", "birds_eye_view", "maps_2ppm_cv")
 
 
