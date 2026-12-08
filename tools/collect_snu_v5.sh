@@ -5,15 +5,15 @@
 #     parked cars 1.3-1.8 m from the ego, which v4 windows rarely had (2 % with >= 3 static cars within 4 m)
 #   - more lead-stop / bus events: SNU_EVENT_W onc,lead,bus,jct = 1,1.6,1.6,1.2 (v4 1,1.2,1,1)
 # Expert = snu_taxi_sampling_planner main (d09c0b4, PR #2: ped_commit_decel 6 m/s^2; 12-04 restart, the first hour
-# with 3 m/s^2 moved to /home/ym/carla_data/snu_v5_old_ped3).
+# with 3 m/s^2 moved to $HOME/carla_data/snu_v5_old_ped3).
 # Each pass re-drives the 254 training routes with fresh seeds (traffic, events, walkers, parked occupancy).
 # Usage: tools/collect_snu_v5.sh <pass tag> [n_parallel=2] [routes.txt]   (PORT_BASE to run two at once, e.g. 700)
 #   routes: default the 254 training routes; datasets/snu_focus_routes.txt = make_focus_routes.py (eval stretches)
-# Output: $SNU_V5_ROOT/pass<k> (default /home/ym/carla_data/snu_v5, root disk; the data disk is ~90 % full)
+# Output: $SNU_V5_ROOT/pass<k> (default $HOME/carla_data/snu_v5)
 set -e
 cd "$(dirname "$0")/.."
 WORK_DIR=$PWD
-ROOT=${SNU_V5_ROOT:-/home/ym/carla_data/snu_v5}
+ROOT=${SNU_V5_ROOT:-$HOME/carla_data/snu_v5}
 export CARLA_ROOT=$(realpath "${SNU_CARLA:-$WORK_DIR/../snu_upper_eng_v3.3}")
 export PATH=${SNU_PY_ENV:-$HOME/miniconda3/envs/plant2_016}/bin:$PATH
 export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libstdc++.so.6
