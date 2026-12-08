@@ -44,7 +44,7 @@ conda activate plant2
 ```
 - 마지막에 `tools/smoke_test.sh`가 자동으로 돕니다(CPU, 약 1분). minisim 단위 테스트 18개 통과, 최종 정책이 평가 창 16개씩을
   주행한 JSON 두 줄, 그리고 `smoke test OK`가 나오면 정상입니다.
-- 옵션: `CUDA=cu118|cu121|cpu`(torch 휠), `ENV=<이름>`, `PY_ONLY=1`(conda 없이 지금 켜진 Python 3.10 venv에 설치), `NO_SMOKE=1`.
+- 옵션: `CUDA=cu118|cu121|cu128|cpu`(torch 휠, RTX 50 시리즈는 cu128), `ENV=<이름>`, `PY_ONLY=1`(conda 없이 지금 켜진 Python 3.10 venv에 설치), `NO_SMOKE=1`.
 - 수동 설치는 스크립트와 같은 순서입니다.
   ```bash
   conda create -n plant2 python=3.10 -y && conda activate plant2
@@ -66,7 +66,7 @@ tools/smoke_test.sh                          # 설치 점검 (CPU, 약 1분)
 tools/repro/reproduce.sh                     # 보고서 표와 GIF 재현 (GPU 1장, 약 35분) -> results/repro/
 ```
 - 학습을 처음부터 다시 하는 방법(BC → DAgger → RL)과 라운드별 명령은 [REPRODUCE.md](REPRODUCE.md) 3절에 있습니다.
-- 결정 하나만 시각화: `cd drivesim && python render_compare.py --data ../datasets/sim_v12h_eval --ckpt Final=../checkpoints/sim_v13h/sim_v13h_rl_00300.pt --pick any --n 1 --english --gif --out ../runs/videos`
+- 결정 하나만 시각화: `cd drivesim && python render_compare.py --data ../datasets/sim_v12h_eval --ckpt Final=../checkpoints/sim_v13h/sim_v13h_rl_00300.pt --pick any --n 1 --max-windows 16 --english --gif --out ../runs/videos`
 - 측정 환경: RTX 3090 Ti 24 GB, RAM 62 GB.
 
 <details><summary>이전 데이터(ASSETS.md의 sim_v3 / v9)로 BC → RL 파이프라인 (참고용)</summary>
