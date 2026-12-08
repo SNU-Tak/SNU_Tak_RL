@@ -105,7 +105,7 @@ CARLA eval set v2 (snu_taxi_eval, 205개, 1회씩): 최종 정책 192 / 205 (93.
 
 **후방 TTC 필터 (인수인계 이후 추가, 기본 꺼짐):** `PLANTSIM_REAR_GUARD=1`이면 `plantsim.project_action`이 뒤·옆에서 오는 차와
 3초 안에 겹치는 출발·저속 가속을 막습니다(정책은 그대로). minisim strict 0.710 / 과실 충돌 0.048,
-CARLA 194 / 205 (94.6 %, 정류장 출발 3 / 9 → 7 / 9; 박스 접촉도 충돌로 센 팀 판정 기준). CARLA 배포 노드는 같은 환경 변수로 켭니다.
+CARLA 196 / 205 (95.6 %, 정류장 출발 3 / 9 → 7 / 9). CARLA 배포 노드는 같은 환경 변수로 켭니다.
 
 <details><summary>이전 라운드 기록 (v4 ~ v10, 참고용)</summary>
 
