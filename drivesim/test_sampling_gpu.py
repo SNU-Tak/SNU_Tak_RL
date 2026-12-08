@@ -26,12 +26,12 @@ def main():
     ap.add_argument("--envs", type=int, default=48)
     ap.add_argument("--decisions", type=int, default=40)
     ap.add_argument("--device", default="cpu")
-    ap.add_argument("--data", default="../datasets/sim_v12h")
+    ap.add_argument("--data", default="../datasets/sim_v12h_eval")   # held-out windows shipped in data/repro (tools/smoke_test.sh unpacks them)
     ap.add_argument("--seed", type=int, default=0)
     A = ap.parse_args()
     random.seed(A.seed)
     cfg = SimConfig()
-    toks = [t for t in P.select_tokens(A.data, "plant_snu") if P.is_snu(t) and P.window_start(t) % 40 == 0]
+    toks = [t for t in P.select_tokens(A.data, "snu") if P.is_snu(t) and P.window_start(t) % 40 == 0]
     bank = load_subset(A.data, random.sample(toks, A.envs), cfg, verbose=False)
     P.use_ego_size(bank)
     n, M = A.envs, bank.agents.shape[1]

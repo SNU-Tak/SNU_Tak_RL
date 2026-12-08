@@ -24,6 +24,7 @@ SNU 관악 캠퍼스(윗공대–아랫공대) 로보택시의 주행 정책을 
 | `drivesim/eval_compare.py`, `eval_expert.py`, `eval_by_cat.py` | 체크포인트 / sampling planner / 장면 종류별 closed-loop 평가 |
 | `drivesim/sampling_gpu.py`, `dagger_minisim.py`, `expert_guide.py` | GPU로 옮긴 sampling planner, DAgger 수집, RL expert guide |
 | `drivesim/render_compare.py`, `tools/recviz/` | 정책 비교 영상·GIF / CARLA 평가 기록의 top-view 영상 |
+| `tools/setup_env.sh`, `tools/smoke_test.sh`, `tools/get_planner.sh` | 환경 설치 / 설치 점검 / sampling planner 저장소 받기 |
 | `tools/repro/` | 보고서 재현 ([REPRODUCE.md](REPRODUCE.md)) |
 | `tools/rounds/` | 라운드별 실제 학습 명령 (DAgger, sim_v13 f/g/h/i) |
 | `checkpoints/`, `docs/HANDOFF_sim_v13h.md` | 인수인계한 체크포인트(git LFS)와 최종본 설명. 이전 후보는 `docs/history/` |
@@ -42,6 +43,8 @@ git clone https://github.com/SNU-Tak/SNU_Tak_RL.git plant2 && cd plant2
 tools/setup_env.sh                           # conda env "plant2" + torch(CUDA 12.4) + 패키지 + PolicyFlow + git lfs pull + 점검
 conda activate plant2
 ```
+- sampling planner(A0)가 필요한 작업(planner 평가 행, DAgger, expert guide, CARLA 수집)은 `tools/get_planner.sh`로
+  관련 저장소 4개를 보고서 커밋으로 `third_party/snu_taxi/`에 받아 둡니다. 다른 곳에 있으면 `SAMPLING_PLANNER_ROOT`로 지정합니다.
 - 마지막에 `tools/smoke_test.sh`가 자동으로 돕니다(CPU, 약 1분). minisim 단위 테스트 18개 통과, 최종 정책이 평가 창 16개씩을
   주행한 JSON 두 줄, 그리고 `smoke test OK`가 나오면 정상입니다.
 - 옵션: `CUDA=cu118|cu121|cu128|cpu`(torch 휠, RTX 50 시리즈는 cu128), `ENV=<이름>`, `PY_ONLY=1`(conda 없이 지금 켜진 Python 3.10 venv에 설치), `NO_SMOKE=1`.
