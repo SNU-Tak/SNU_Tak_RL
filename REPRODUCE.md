@@ -6,9 +6,9 @@
 ## 0. 준비
 ```bash
 git clone https://github.com/SNU-Tak/SNU_Tak_RL.git plant2 && cd plant2
-git lfs install && git lfs pull          # 체크포인트 + 평가 창 묶음(data/repro/*.tar, 146 MB)
+tools/setup_env.sh                       # conda env plant2 + PolicyFlow + git lfs pull(체크포인트, 평가 창 146 MB) + 설치 점검
 ```
-그다음 [README.md](README.md)의 "설치"대로 conda 환경 `plant2`를 만듭니다. CUDA GPU 하나(8 GB 이상)가 필요합니다.
+자세한 설치 옵션은 [README.md](README.md)의 "설치"에 있습니다. 재현에는 CUDA GPU 하나(8 GB 이상)가 필요합니다.
 
 ## 1. 한 번에: 시뮬레이터 표 + GIF
 ```bash
@@ -39,9 +39,9 @@ tools/repro/reproduce.sh                 # 결과: results/repro/
 - 시드가 고정되어 있어 같은 GPU에서는 보고서 값이 그대로 나옵니다 (확인: mid-term strict 0.447).
   GPU 종류가 다르면 소수 셋째 자리가 조금 다를 수 있습니다.
 
-## 2. CARLA 평가 (eval set v2, 202 configs)
+## 2. CARLA 평가 (eval set v2)
 CARLA 수치는 팀 평가 하네스 [SNU-Tak/snu_taxi_eval](https://github.com/SNU-Tak/snu_taxi_eval)로 냅니다.
-ROS 2 Humble + CARLA 0.9.15(SNU 지도 v3.3)가 필요하며, 설치는 그 저장소의 README를 따릅니다.
+ROS 2 Humble + CARLA 0.9.16(SNU 지도 v3.3)이 필요하며, 설치는 그 저장소의 README를 따릅니다.
 
 1. `harness/arms.yaml`에 최종 정책 arm을 추가합니다 (README 맨 아래 `P9` 틀).
    ```yaml
@@ -55,6 +55,8 @@ ROS 2 Humble + CARLA 0.9.15(SNU 지도 v3.3)가 필요하며, 설치는 그 저�
    ```
 3. 일부만: `SETS="bus_stop" harness/run_all.sh results/bonc P9_sim_v13h --only Bonc` (보고서 5.3의 Bonc 15개).
    결과는 세트별 `episodes.csv`의 `label` 열(SUCCESS / COLLISION / OFFROAD / TIMEOUT / STALL / ROUTE)입니다.
+4. 후방 TTC 필터를 켜려면 같은 명령 앞에 `PLANTSIM_REAR_GUARD=1`을 붙입니다(배포 노드가 환경 변수를 물려받음).
+   보고서 값: 필터 없이 192 / 205 (93.7 %), 필터 켜고 196 / 205 (95.6 %).
 
 ## 3. 학습을 처음부터 다시 하려면
 학습 데이터 `datasets/sim_v12h`(CARLA 로그에서 만든 시뮬레이터 창 약 10만 개)는 크기 때문에 배포하지 않습니다.

@@ -10,7 +10,7 @@
 # 4. writes the tables (results/repro/tables.md) and the per-category breakdown of the final policy
 # 5. renders the qualitative clips: mid-term vs final policy on the same scene (results/repro/gif/*.gif)
 # The CARLA eval-set-v2 numbers come from the snu_taxi_eval harness (see REPRODUCE.md); they are not rerun here.
-# Env: DEVICE (cuda), SKIP_PLANNER=1, SKIP_GIF=1.
+# Env: DEVICE (cuda), SKIP_PLANNER=1, SKIP_GIF=1. Logs: results/repro/<name>.log. Install check first: tools/smoke_test.sh
 set -eo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
@@ -24,6 +24,7 @@ if [ ! -d "$DATA" ]; then
   mkdir -p "$ROOT/datasets" && tar -xf data/repro/sim_v12h_eval_windows.tar -C "$ROOT/datasets"
 fi
 echo "eval windows: $(ls "$DATA" | wc -l)"
+fail() { rm -f "$OUT/$1.json"; echo "$1 failed, last lines of $OUT/$1.log:"; tail -15 "$OUT/$1.log"; exit 1; }
 
 cd drivesim
 declare -A CK=(
@@ -37,11 +38,11 @@ for name in midterm dagger_bc rl_guide rl_overtake final; do
   [ -s "$OUT/$name.json" ] && continue
   echo "== $name"
   $PY eval_compare.py --code . --ckpt "${CK[$name]}" --data "$DATA" --sources snu --chain on --eval-range-only \
-      --device "$DEVICE" 2>/dev/null | grep '^{' > "$OUT/$name.json"
+      --device "$DEVICE" 2> "$OUT/$name.log" | grep '^{' > "$OUT/$name.json" || fail "$name"
 done
 if [ -z "$SKIP_PLANNER" ] && [ -n "$SAMPLING_PLANNER_ROOT" ] && [ ! -s "$OUT/planner.json" ]; then
   echo "== planner"
-  $PY eval_expert.py --data "$DATA" --eval-range-only --batch 512 --device "$DEVICE" 2>/dev/null | grep '^{' > "$OUT/planner.json"
+  $PY eval_expert.py --data "$DATA" --eval-range-only --batch 512 --device "$DEVICE" 2> "$OUT/planner.log" | grep '^{' > "$OUT/planner.json" || fail planner
 fi
 if [ ! -s "$OUT/final_by_category.json" ]; then
   echo "== final, per category"

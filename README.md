@@ -35,46 +35,53 @@ SNU 관악 캠퍼스(윗공대–아랫공대) 로보택시의 주행 정책을 
 | `ASSETS.md` | git에 없는 데이터·체크포인트의 Drive 링크 |
 
 ## 설치 (Ubuntu, Python 3.10, CUDA GPU)
+필요한 것: conda(Miniconda), `git-lfs`, 인터넷. 한 번에 설치하고 점검까지 합니다.
 ```bash
+sudo apt install git-lfs                     # 없으면
 git clone https://github.com/SNU-Tak/SNU_Tak_RL.git plant2 && cd plant2
-conda create -n plant2 python=3.10 -y && conda activate plant2
-pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124
-pip install -r drivesim/requirements-train.txt
-pip install -e third_party/policyflow
-export PLANT2_ROOT=$PWD        # PlanT/lit_train.py만 사용 (PlanT-Flow 인코더를 직접 학습할 때)
+tools/setup_env.sh                           # conda env "plant2" + torch(CUDA 12.4) + 패키지 + PolicyFlow + git lfs pull + 점검
+conda activate plant2
 ```
-- BERT 설정(`prajjwal1/bert-medium`)은 처음 실행할 때 Hugging Face에서 받습니다. 인터넷 연결이 필요합니다.
-- CPU만 쓰는 환경이면 `--index-url https://download.pytorch.org/whl/cpu`로 torch를 설치하세요. 자체 점검과 시각화는 CPU로도 됩니다.
-- CARLA 평가와 데이터 수집에는 CARLA 0.9.15와 원본 README의 설치(`setup_carla.sh`, `environment.yml`)가 추가로 필요합니다.
-
-## 데이터와 체크포인트
-[ASSETS.md](ASSETS.md)의 Drive 링크에서 받아 저장소 루트에서 풉니다.
-- BC부터 학습: `plant2_sim_v3.tar`, `plant2_init.tar`
-- RL만, 또는 평가와 시각화: `plant2_sim_v3.tar`, `plant2_sim_v3_ckpt.tar`
-- **v9 (PlanT + SNU v3.3)**: `plant2_sim_v9h.tar`, `plant2_init.tar`
+- 마지막에 `tools/smoke_test.sh`가 자동으로 돕니다(CPU, 약 1분). minisim 단위 테스트 18개 통과, 최종 정책이 평가 창 16개씩을
+  주행한 JSON 두 줄, 그리고 `smoke test OK`가 나오면 정상입니다.
+- 옵션: `CUDA=cu118|cu121|cpu`(torch 휠), `ENV=<이름>`, `PY_ONLY=1`(conda 없이 지금 켜진 Python 3.10 venv에 설치), `NO_SMOKE=1`.
+- 수동 설치는 스크립트와 같은 순서입니다.
+  ```bash
+  conda create -n plant2 python=3.10 -y && conda activate plant2
+  pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124
+  pip install -r drivesim/requirements-train.txt
+  pip install -e third_party/policyflow          # 저장소에 들어 있는 PolicyFlow 사본 (원본 + EWMA PPO, BC 참조 KL, dual clip)
+  git lfs install && git lfs pull
+  tools/smoke_test.sh
+  ```
+- PolicyFlow는 `third_party/policyflow`의 사본을 씁니다. `drivesim/plantsim.py`가 이 경로를 먼저 import하므로, 다른 곳에
+  PolicyFlow가 설치되어 있어도 이 사본이 쓰입니다. 원본과의 차이는 `third_party/policyflow/ORIGIN.txt`에 있습니다.
+- BERT 설정(`prajjwal1/bert-medium`)은 처음 실행할 때 Hugging Face에서 받습니다.
+- CARLA 데이터 수집과 PlanT 원본 학습·평가에는 CARLA와 원본 README의 설치(`setup_carla.sh`, `environment.yml`)가 추가로 필요합니다.
+  CARLA 평가(eval set v2)는 [SNU-Tak/snu_taxi_eval](https://github.com/SNU-Tak/snu_taxi_eval)을 따릅니다([REPRODUCE.md](REPRODUCE.md) 2절).
 
 ## 실행
 ```bash
-cd drivesim
-# 1) 자체 점검 (CPU, 몇 분). 마지막 줄이 "plantsim self-check OK"이면 정상
-CUDA_VISIBLE_DEVICES="" python test_plantsim.py ../datasets/sim_v3 ../runs/PlanTFlow_s1_1016_1354/last.ckpt 96
+tools/smoke_test.sh                          # 설치 점검 (CPU, 약 1분)
+tools/repro/reproduce.sh                     # 보고서 표와 GIF 재현 (GPU 1장, 약 35분) -> results/repro/
+```
+- 학습을 처음부터 다시 하는 방법(BC → DAgger → RL)과 라운드별 명령은 [REPRODUCE.md](REPRODUCE.md) 3절에 있습니다.
+- 결정 하나만 시각화: `cd drivesim && python render_compare.py --data ../datasets/sim_v12h_eval --ckpt Final=../checkpoints/sim_v13h/sim_v13h_rl_00300.pt --pick any --n 1 --english --gif --out ../runs/videos`
+- 측정 환경: RTX 3090 Ti 24 GB, RAM 62 GB.
 
-# 2) BC → RL (결과: ../runs/<이름>/{bc,rl})
+<details><summary>이전 데이터(ASSETS.md의 sim_v3 / v9)로 BC → RL 파이프라인 (참고용)</summary>
+
+```bash
+cd drivesim
+CUDA_VISIBLE_DEVICES="" python test_plantsim.py ../datasets/sim_v3 ../runs/PlanTFlow_s1_1016_1354/last.ckpt 96   # 자체 점검
 ./run_sim_pipeline.sh my_run                          # BC 6만 스텝 + RL 900회
 SKIP_BC=1 ./run_sim_pipeline.sh sim_v3                # 받은 BC(runs/sim_v3/bc/last.pt)에서 RL만
-DATA=../datasets/sim_v9h SOURCES=plant_snu SNU_BUSES=0 ./run_sim_pipeline.sh sim_v9   # v9 라운드와 같은 설정
-
-# 3) 발산 감시 (다른 터미널, 선택)
-./rl_watchdog.sh ../runs/my_run/rl/log.jsonl 120
-
-# 4) 주행 영상 (BC vs RL 나란히, 반응 차량)
-CUDA_VISIBLE_DEVICES="" python render_plant.py --data ../datasets/sim_v3 \
-    --ckpt BC=../runs/sim_v3/bc/last.pt --ckpt RL=../runs/sim_v3/rl8/rl_00700.pt --out ../runs/sim_v3/videos
+DATA=../datasets/sim_v9h SOURCES=plant_snu SNU_BUSES=0 ./run_sim_pipeline.sh sim_v9
+./rl_watchdog.sh ../runs/my_run/rl/log.jsonl 120      # 발산 감시
 ```
-- 측정 환경: RTX 3090 Ti 24 GB, RAM 62 GB. RL(512 환경 × 32 결정) 900회에 약 3.5~4시간 걸렸습니다.
 - `run_sim_pipeline.sh`는 RAM 상한(`MEM`, 기본 30G)을 `systemd-run --user`로 겁니다. systemd가 없으면 스크립트의 `CAP`을 비우세요.
 - 환경 변수: `BC_STEPS`, `RL_ITERS`, `ENVS`, `ROLLOUTS`, `DATA`, `INIT`, `PY`.
-- RL은 매 라운드 BC 체크포인트에서 새로 시작합니다. 이전 RL 체크포인트를 이어 쓰지 않습니다.
+</details>
 
 ## 좌표계 주의
 CARLA는 왼손 좌표계(ego 기준 x 앞, y 오른쪽)이고 데이터는 우측 통행입니다. 시각화는 CARLA 화면과 같게 y축을 뒤집어 그립니다.

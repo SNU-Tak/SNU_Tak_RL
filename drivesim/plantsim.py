@@ -87,7 +87,7 @@ import torch
 import torch.nn as nn
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[:0] = [HERE, os.path.join(HERE, "..", "PlanT")]
+sys.path[:0] = [HERE, os.path.join(HERE, "..", "PlanT"), os.path.join(HERE, "..", "third_party", "policyflow")]  # vendored PolicyFlow
 
 try:                                 # policyflow_torch.agents imports isaaclab.utils.configclass (a dataclass
     import isaaclab.utils  # noqa: F401  decorator); this env has no Isaac Lab -> a stand-in
