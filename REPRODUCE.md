@@ -56,7 +56,7 @@ ROS 2 Humble + CARLA 0.9.16(SNU 지도 v3.3)이 필요하며, 설치는 그 저�
 3. 일부만: `SETS="bus_stop" harness/run_all.sh results/bonc P9_sim_v13h --only Bonc` (보고서 5.3의 Bonc 15개).
    결과는 세트별 `episodes.csv`의 `label` 열(SUCCESS / COLLISION / OFFROAD / TIMEOUT / STALL / ROUTE)입니다.
 4. 후방 TTC 필터를 켜려면 같은 명령 앞에 `PLANTSIM_REAR_GUARD=1`을 붙입니다(배포 노드가 환경 변수를 물려받음).
-   보고서 값: 필터 없이 192 / 205 (93.7 %), 필터 켜고 196 / 205 (95.6 %).
+   보고서 값: 필터 없이 192 / 205 (93.7 %), 필터 켜고 194 / 205 (94.6 %, 센서 이벤트 없는 박스 접촉도 충돌로 셈).
 
 ## 3. 학습을 처음부터 다시 하려면
 학습 데이터 `datasets/sim_v12h`(CARLA 로그에서 만든 시뮬레이터 창 약 10만 개)는 크기 때문에 배포하지 않습니다.
