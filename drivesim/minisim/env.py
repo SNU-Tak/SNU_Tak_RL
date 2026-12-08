@@ -10,7 +10,6 @@ The motion model uses the state at the box centre:
 
 An episode ends at the first at-fault collision, the first off-road, or the end of the log.
 """
-import numpy as np
 import torch
 
 from .geometry import project_to_route

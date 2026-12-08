@@ -27,7 +27,6 @@ class ExpertGuide:
 
     def attach(self, bank):
         self.bank = bank
-        dev = bank.route.device
         self.origin = torch.tensor([p.meta.get("origin", [0.0, 0.0])[:2] for p in bank.procs], dtype=torch.float32)
         self.snu = torch.tensor([p.meta.get("town") == "snu_eng_upper" for p in bank.procs], dtype=torch.bool)
         self.ready = None

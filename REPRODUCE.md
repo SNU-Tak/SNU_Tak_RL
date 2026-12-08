@@ -64,7 +64,7 @@ CARLA에서 다시 모으려면 `tools/collect_snu_v5.sh`(샘플링 플래너 �
 
 | 단계 | 스크립트 | 결과 |
 |---|---|---|
-| BC + go 신호 | `drivesim/train_bc.py` (`docs/HANDOFF_sim_v13d.md` 3절) | `runs/sim_v12/bc` |
+| BC + go 신호 | `drivesim/train_bc.py` (`docs/history/HANDOFF_sim_v13d.md` 3절) | `runs/sim_v12/bc` |
 | DAgger 5 라운드 | `tools/rounds/dagger_rounds.sh`, `tools/rounds/dagger_v13.sh` | `runs/sim_v13*/dagger` |
 | RL (guide) | `tools/rounds/round_v13g.sh` | `runs/sim_v13g/rl/rl_00050.pt` |
 | 추월 DAgger + RL | `tools/rounds/round_v13i.sh` | `runs/sim_v13i/rl/rl_00050.pt` |

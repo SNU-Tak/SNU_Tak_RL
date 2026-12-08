@@ -7,7 +7,6 @@ decision. Prints the share of decisions where accel / curvature / stop agree, an
 import argparse
 import collections
 import random
-import sys
 
 import numpy as np
 import torch

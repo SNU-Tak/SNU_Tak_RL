@@ -9,7 +9,6 @@ import argparse
 import json
 import os
 
-import torch
 
 import plantsim as P
 from minisim import SimConfig

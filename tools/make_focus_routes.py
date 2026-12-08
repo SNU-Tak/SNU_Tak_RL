@@ -14,7 +14,6 @@ Needs no server: the map comes from the eval's cached OpenDRIVE.
 """
 import argparse
 import glob
-import os
 import random
 import xml.etree.ElementTree as ET
 from pathlib import Path

@@ -7,10 +7,10 @@ SNU 관악 캠퍼스(윗공대–아랫공대) 로보택시의 주행 정책을 
 > 보고서의 표와 GIF는 `tools/repro/reproduce.sh` 한 번으로 다시 만들 수 있습니다. 자세한 방법은 [REPRODUCE.md](REPRODUCE.md).
 
 ## 구성
-- **정책:** PlanT 2.0 객체 토큰 인코더(BERT-medium) + PolicyFlow 흐름 헤드. 5 Hz로 제어 (가속도 a, 곡률 κ)를 출력합니다.
+- **정책:** PlanT 2.0 객체 토큰 인코더(BERT-medium) + PolicyFlow 흐름 헤드. 5 Hz로 (가속도 a, 곡률 κ, 출발 신호 go)를 출력하고, 전방 TTC 안전 투영을 거칩니다.
 - **차량:** zoox 3.63 × 1.90 m, 대칭 4륜 조향 가정 (최대 곡률 0.46 1/m).
 - **시뮬레이터:** `drivesim/minisim`. CARLA 로그로 만든 배치 운동학 시뮬레이터이며 GPU에서 수백 개 환경을 돌립니다.
-- **학습:** BC(모방) → RL(PolicyFlow PPO, DriveRL 논문 보상 + 목표 거리 셰이핑 + 모든 충돌 벌점).
+- **학습:** BC(sampling planner 모방) → DAgger 5라운드 → RL(PolicyFlow PPO, DriveRL 보상 + expert guide, 마지막 단계는 guide 없이).
 - **인지:** GT 박스, 가림 없음 (PlanT MAP 트랙과 같음).
 
 | 경로 | 내용 |
@@ -26,7 +26,7 @@ SNU 관악 캠퍼스(윗공대–아랫공대) 로보택시의 주행 정책을 
 | `drivesim/render_compare.py`, `tools/recviz/` | 정책 비교 영상·GIF / CARLA 평가 기록의 top-view 영상 |
 | `tools/repro/` | 보고서 재현 ([REPRODUCE.md](REPRODUCE.md)) |
 | `tools/rounds/` | 라운드별 실제 학습 명령 (DAgger, sim_v13 f/g/h/i) |
-| `checkpoints/`, `docs/HANDOFF_*.md` | 인수인계한 체크포인트(git LFS)와 그 설명 |
+| `checkpoints/`, `docs/HANDOFF_sim_v13h.md` | 인수인계한 체크포인트(git LFS)와 최종본 설명. 이전 후보는 `docs/history/` |
 | `drivesim/minisim/` | 시뮬레이터. `scripts/extract_carla.py`는 CARLA 로그를 시나리오 창으로 변환 |
 | `third_party/policyflow/` | PolicyFlow 복사본 (EWMA PPO, BC 참조 KL 등 수정 포함, `ORIGIN.txt` 참고) |
 | `PlanT/` | PlanT 2.0 (+ PlanT-Flow 모델 `flow_model.py`, `config/model/PlanTFlow.yaml`) |
@@ -51,7 +51,7 @@ export PLANT2_ROOT=$PWD        # PlanT/lit_train.py만 사용 (PlanT-Flow 인코
 [ASSETS.md](ASSETS.md)의 Drive 링크에서 받아 저장소 루트에서 풉니다.
 - BC부터 학습: `plant2_sim_v3.tar`, `plant2_init.tar`
 - RL만, 또는 평가와 시각화: `plant2_sim_v3.tar`, `plant2_sim_v3_ckpt.tar`
-- **v9 (현재 라운드, PlanT + SNU v3.3)**: `plant2_sim_v9h.tar`, `plant2_init.tar`
+- **v9 (PlanT + SNU v3.3)**: `plant2_sim_v9h.tar`, `plant2_init.tar`
 
 ## 실행
 ```bash
@@ -80,8 +80,29 @@ CUDA_VISIBLE_DEVICES="" python render_plant.py --data ../datasets/sim_v3 \
 CARLA는 왼손 좌표계(ego 기준 x 앞, y 오른쪽)이고 데이터는 우측 통행입니다. 시각화는 CARLA 화면과 같게 y축을 뒤집어 그립니다.
 ROS(map, 오른손 좌표계)와 연결할 때는 y와 yaw 부호를 바꿔야 합니다.
 
-## 결과와 진행 상황
-**현재 최고 (v9 라운드, 2026-12-03): `runs/sim_v10d/rl/rl_00550.pt`** ([ASSETS.md](ASSETS.md)에 Drive 링크). 제어 체인 켬, sim_v10h 검증 창 기준:
+## 결과 (최종, 2026-12-07)
+최종 정책 `checkpoints/sim_v13h/sim_v13h_rl_00300.pt`. 표는 `tools/repro/reproduce.sh`로 다시 만들 수 있습니다([REPRODUCE.md](REPRODUCE.md)).
+
+minisim, 학습에 쓰지 않은 캠퍼스 창 3,520개 (제어 체인 켬, batch 512, seed 0):
+
+| 단계 | Strict ↑ | 목표 도달 | 과실 충돌 ↓ | CARLA 실패 장면 10개 |
+|---|---|---|---|---|
+| 중간 발표 (RL550) | 0.447 | 0.555 | 0.080 | 1 / 10 |
+| BC + go 신호 + DAgger | 0.662 | 0.749 | 0.060 | 7 / 10 |
+| + RL (expert guide) | 0.703 | 0.777 | 0.050 | 7 / 10 |
+| + 추월 장면 보강 | 0.691 | 0.764 | 0.051 | 10 / 10 |
+| **+ RL (guide 없이), 최종** | **0.712** | **0.789** | 0.056 | **10 / 10** |
+| sampling planner (expert) | 0.707 | 0.751 | 0.028 | 10 / 10 |
+
+CARLA eval set v2 (snu_taxi_eval, 205개, 1회씩): 최종 정책 192 / 205 (93.7 %), sampling planner 206 / 207.
+
+**후방 TTC 필터 (인수인계 이후 추가, 기본 꺼짐):** `PLANTSIM_REAR_GUARD=1`이면 `plantsim.project_action`이 뒤·옆에서 오는 차와
+3초 안에 겹치는 출발·저속 가속을 막습니다(정책은 그대로). minisim strict 0.710 / 과실 충돌 0.048,
+CARLA 196 / 205 (95.6 %, 정류장 출발 3 / 9 → 7 / 9). CARLA 배포 노드는 같은 환경 변수로 켭니다.
+
+<details><summary>이전 라운드 기록 (v4 ~ v10, 참고용)</summary>
+
+**v9 라운드 최고 (2026-12-03): `runs/sim_v10d/rl/rl_00550.pt`** ([ASSETS.md](ASSETS.md)에 Drive 링크). 제어 체인 켬, sim_v10h 검증 창 기준:
 
 | 정책 | SNU 로그 재생 / 반응 | SNU 평균 | SNU 과실 충돌 | SNU 목표 도달 | PlanT 로그 재생 / 반응 |
 |---|---|---|---|---|---|
@@ -101,10 +122,12 @@ SNU 검증 창은 sim_v10h(물리적으로 피할 수 있는 이벤트만)라 v9
 | **라운드 13 RL 450 (PlanT + SNU)** | 로그 재생 | 0.871 | 2.6 % | 13.9 % | 0.4 % | 0.89 | 85 % |
 | **라운드 13 RL 450 (PlanT + SNU)** | 반응 차량 | 0.857 | 2.9 % | 4.4 % | 0.7 % | 0.89 | 83 % |
 
-라운드 13 RL 450(`runs/sim_v4/rl/rl_00450.pt`, PlanT + SNU 캠퍼스 데이터)이 현재 최고 체크포인트입니다.
+라운드 13 RL 450(`runs/sim_v4/rl/rl_00450.pt`, PlanT + SNU 캠퍼스 데이터)이 당시 최고 체크포인트였습니다.
 SNU 검증 창 118개: 반응 차량 0.834 / 과실 충돌 2.5 % / 오프로드 0 %, 로그 재생 0.791 / 5.1 % / 0 %.
 BC 행은 수정 전 환경 기준입니다. 라운드 13 체크포인트는 아직 Drive 묶음에 없습니다.
 자세한 내용:
 [reports/training/REWARD_AND_SCORE.md](reports/training/REWARD_AND_SCORE.md)(보상·평가 점수 정의), [reports/training/ROUNDS_6_TO_10.md](reports/training/ROUNDS_6_TO_10.md)(라운드 6~10 정리), [reports/training/ITERATION_LOG.md](reports/training/ITERATION_LOG.md)(전체 기록),
 [reports/training/ROUND7_RESULTS.md](reports/training/ROUND7_RESULTS.md).
 선택 규칙: 반응 차량 과실 충돌 3.0 % 이하, 로그 재생 과실 충돌 5.5 % 이하, 오프로드 2.6 % 이하(라운드 10부터)인 체크포인트 중 두 조건의 평균 점수가 가장 높은 것.
+
+</details>

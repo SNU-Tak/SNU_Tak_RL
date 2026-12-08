@@ -177,7 +177,7 @@ class BatchedSamplingPlanner:
 
     # ---------------------------------------------------------------- lattice
     def _paths(self, s0, d0, dd0, v):
-        p, B = self.p, self.B
+        B = self.B
         L = (self.lc[None] * v.clamp(min=2.0)[:, None])                          # (B, 3)
         nd, nl = len(self.dT), L.shape[1]
         dT = self.dT[None, :, None].expand(B, nd, nl).reshape(B, -1)
@@ -442,7 +442,6 @@ class BatchedSamplingPlanner:
         mode = torch.zeros(B, dtype=torch.long, device=self.dev)                                 # 0 cruise 1 escape 2 evade
         mode_lim = vlimit
         evade_free = torch.full((B,), INF, dtype=F, device=self.dev)
-        rows_n = torch.arange(N, device=self.dev)
         movers_m = spd >= p.v_moving
         both_mask = avoid | follow | rear
         # ---- blocked: stop on the path whose stop is hit latest; escape / evade if the stop is hit

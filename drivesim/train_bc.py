@@ -14,7 +14,6 @@ import os
 import time
 
 import torch
-import torch.nn.functional as F
 
 import plantsim as P
 from minisim import SimConfig

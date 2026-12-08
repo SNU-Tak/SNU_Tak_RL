@@ -13,7 +13,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from plantsim import CHAIN, V_MAX_FACTOR  # noqa: E402,F401
+from plantsim import CHAIN  # noqa: E402
 
 R = np.load(sys.argv[1])
 cols = list(R["cols"])
