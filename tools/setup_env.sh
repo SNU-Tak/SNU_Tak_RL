@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-shot environment for SNU_Tak_RL: simulator (minisim), BC / DAgger / RL training, the report reproduction.
-#   tools/setup_env.sh                    conda env "plant2" (Python 3.10), torch with CUDA 12.4 wheels, then the smoke test
+#   tools/setup_env.sh                    conda env "plant2" (Python 3.10), torch with CUDA 12.4 wheels (12.8 on RTX 50, detected), then the smoke test
 #   CUDA=cu118 tools/setup_env.sh         other CUDA wheels (cu118, cu121, cu124, cpu; cu128 = torch 2.7.1 for RTX 50 series)
 #   ENV=myenv tools/setup_env.sh          other env name
 #   PY_ONLY=1 tools/setup_env.sh          no conda: install into the active Python 3.10 (venv)
@@ -10,7 +10,11 @@
 set -eo pipefail
 cd "$(dirname "$0")/.."
 ENV=${ENV:-plant2}
-CUDA=${CUDA:-cu124}
+if [ -z "$CUDA" ]; then   # RTX 50 series (compute capability 12.x) needs the cu128 wheels; everything else cu124
+  CC=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1)
+  CUDA=cu124; [ "${CC%%.*}" -ge 12 ] 2>/dev/null && CUDA=cu128
+  echo "torch wheels: $CUDA (GPU compute capability ${CC:-unknown})"
+fi
 if [ -z "$PY_ONLY" ]; then
   command -v conda >/dev/null || { echo "conda not found: install Miniconda, or activate a Python 3.10 venv and use PY_ONLY=1"; exit 1; }
   eval "$(conda shell.bash hook)"

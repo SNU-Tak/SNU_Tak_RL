@@ -36,8 +36,9 @@ tools/repro/reproduce.sh                 # 결과: results/repro/
 - planner 행에 필요한 sampling planner는 `reproduce.sh`가 `tools/get_planner.sh`로 보고서 때 커밋을 `third_party/snu_taxi/`에 자동으로 받아 옵니다.
   다른 곳에 받아 둔 경우는 `SAMPLING_PLANNER_ROOT=/path/to/src tools/repro/reproduce.sh`처럼 넘깁니다.
 - 옵션: `SKIP_PLANNER=1`, `SKIP_GIF=1`, `DEVICE=cpu`(느림). 이미 있는 JSON은 건너뛰므로 중간에 끊겨도 다시 실행하면 이어집니다.
-- 시드가 고정되어 있어 같은 GPU에서는 보고서 값이 그대로 나옵니다 (확인: mid-term strict 0.447).
-  GPU 종류가 다르면 소수 셋째 자리가 조금 다를 수 있습니다.
+- 시드가 고정되어 있어 같은 GPU·torch에서는 보고서 값이 그대로 나옵니다. 보고서 값은 RTX 3090 Ti(torch 2.6.0, cu124)에서 나온 것입니다.
+  GPU·torch가 다르면 부동소수점 순서가 달라 closed-loop 결과가 최대 0.02 정도 달라집니다.
+  예: RTX 5090(torch 2.7.1, cu128)에서 mid-term 0.447 → 0.428, final 0.712 → 0.707 (planner 0.707은 동일).
 
 ## 2. CARLA 평가 (eval set v2)
 CARLA 수치는 팀 평가 하네스 [SNU-Tak/snu_taxi_eval](https://github.com/SNU-Tak/snu_taxi_eval)로 냅니다.

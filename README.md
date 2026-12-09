@@ -56,7 +56,7 @@ conda activate plant2
 - 마지막에 `tools/smoke_test.sh`가 자동으로 돕니다(CPU, 약 1분). minisim 단위 테스트 18개 통과, 최종 정책이 평가 창 16개씩을
   주행한 JSON 두 줄, 그리고 `smoke test OK`가 나오면 정상입니다.
 - 정확히 같은 패키지 버전이 필요하면 lockfile `drivesim/requirements-lock.txt`(깨끗한 설치에서 뽑은 `pip freeze`)를 쓰세요.
-- 옵션: `CUDA=cu118|cu121|cu128|cpu`(torch 휠, RTX 50 시리즈는 cu128), `ENV=<이름>`, `PY_ONLY=1`(conda 없이 지금 켜진 Python 3.10 venv에 설치), `NO_SMOKE=1`.
+- 옵션: `CUDA=cu118|cu121|cu128|cpu`(torch 휠; 지정하지 않으면 RTX 50 시리즈는 cu128, 그 외 cu124로 자동 선택), `ENV=<이름>`, `PY_ONLY=1`(conda 없이 지금 켜진 Python 3.10 venv에 설치), `NO_SMOKE=1`.
 - 수동 설치는 스크립트와 같은 순서입니다.
   ```bash
   conda create -n plant2 python=3.10 -y && conda activate plant2
