@@ -9,3 +9,4 @@ PlanT/outputs/
 exports/
 checkpoints/sim_v13h/sim_v13h_rl_00250.pt
 third_party/snu_taxi/
+!checkpoints/init/*.ckpt
