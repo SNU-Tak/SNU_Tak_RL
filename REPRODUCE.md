@@ -59,19 +59,46 @@ ROS 2 Humble + CARLA 0.9.16(SNU 지도 v3.3)이 필요하며, 설치는 그 저�
 4. 후방 TTC 필터를 켜려면 같은 명령 앞에 `PLANTSIM_REAR_GUARD=1`을 붙입니다(배포 노드가 환경 변수를 물려받음).
    보고서 값: 필터 없이 192 / 205 (93.7 %), 필터 켜고 196 / 205 (95.6 %).
 
-## 3. 학습을 처음부터 다시 하려면
-학습 데이터 `datasets/sim_v12h`(CARLA 로그에서 만든 시뮬레이터 창 약 10만 개)는 크기 때문에 배포하지 않습니다.
-CARLA에서 다시 모으려면 `tools/collect_snu_v5.sh`(샘플링 플래너 주행 로그) → `drivesim/minisim/scripts/extract_carla.py`(창 자르기)
-순서이며, 이전 라운드 데이터는 [ASSETS.md](ASSETS.md)에 있습니다. 라운드별 실제 명령은 `tools/rounds/`에 그대로 남겨 두었습니다
-(경로는 저장소 기준으로 맞춤).
+## 3. 처음부터 학습하기
 
-| 단계 | 스크립트 | 결과 |
+### 3.1 데이터 만들기 (`tools/build_dataset.sh`)
+최종 정책의 학습 데이터 `datasets/sim_v12h`는 15초짜리 창 약 11.6만 개입니다. 크기 때문에 배포하지 않고 직접 만듭니다.
+
+| 단계 (`STAGES`) | 내용 | 필요한 것 | 결과 |
+|---|---|---|---|
+| `plant` | PlanT 2.0 공개 데이터 다운로드 ([Hugging Face: SimonGer/PlanT2_Dataset](https://huggingface.co/datasets/SimonGer/PlanT2_Dataset), `PlanT2_DS.zip` 8.8 GB, 파일 약 490만 개) | 디스크 약 20 GB와 inode 여유(`df -i`) | `datasets/PlanT_2_dataset/data` |
+| `snu` | SNU 캠퍼스 주행 로그 수집. sampling planner가 평가 스택과 같은 제어 체인으로 운전합니다. snu_v4(캠퍼스 경로 254개 1회)와 snu_v5(같은 경로 + 이벤트·보행자·버스, 평가 구간 3회, 정류장 베이)입니다 | SNU CARLA 패키지 `snu_upper_eng_v3.3`(CARLA 0.9.16, 지도 `snu_eng_upper`, 차량 `vehicle.snu.zoox`; 수업 팀 배포, 비공개)를 `SNU_CARLA`에 풀어 두기, 그 패키지의 carla 0.9.16 wheel이 깔린 Python 3.10 환경(`SNU_PY_ENV`), `tools/get_planner.sh` | `datasets/snu_v4`, `datasets/snu_v5/pass*` (PC 한 대, CARLA 서버 2개로 약 1.5일) |
+| `windows` | 15초 창 자르기(`extract_carla.py`, 2초 간격)와 어려운 장면 합성(`make_hard_scenes.py`) | CPU | `datasets/sim_v12h` (CPU 6개로 약 1시간) |
+
+```bash
+tools/build_dataset.sh                          # 세 단계 모두
+STAGES="plant windows" tools/build_dataset.sh   # CARLA 없이: PlanT 창만 (캠퍼스 정책 학습에는 SNU 창이 필요)
+```
+
+### 3.2 학습 (`tools/train_pipeline.sh`)
+최종 체크포인트까지의 단계를, 원래 체크포인트들에 저장된 학습 인자 그대로 순서대로 돌립니다.
+각 단계는 결과가 있으면 건너뛰므로, 끊겨도 다시 실행하면 이어집니다. 결과는 `runs/train/<단계>/`에 쌓입니다.
+
+```bash
+tools/get_planner.sh                            # DAgger 라벨, expert guide, 장면 필터에 필요
+tools/train_pipeline.sh                         # 전체 (GPU 1장, 약 15시간)
+QUICK=1 tools/train_pipeline.sh                 # 모든 단계를 몇 스텝씩 (CPU, 약 45분): 데이터 없이 파이프라인 점검
+```
+`QUICK=1`은 저장소에 들어 있는 학습 창 1,500개(`data/repro/sim_v12h_train_sample.tar`)와 평가 창 200개로 돕니다.
+
+| 단계 | 내용 | 원래 계보의 체크포인트 (보고서 표의 행) |
 |---|---|---|
-| BC + go 신호 | `drivesim/train_bc.py` (`docs/history/HANDOFF_sim_v13d.md` 3절) | `runs/sim_v12/bc` |
-| DAgger 5 라운드 | `tools/rounds/dagger_rounds.sh`, `tools/rounds/dagger_v13.sh` | `runs/sim_v13*/dagger` |
-| RL (guide) | `tools/rounds/round_v13g.sh` | `runs/sim_v13g/rl/rl_00050.pt` |
-| 추월 DAgger + RL | `tools/rounds/round_v13i.sh` | `runs/sim_v13i/rl/rl_00050.pt` |
-| guide / KL 없는 RL (최종) | `CKPT=../runs/sim_v13g/rl/rl_00050.pt tools/rounds/round_v13h.sh` | `runs/sim_v13h/rl/rl_00300.pt` |
+| `bc` | PlanT-Flow 인코더(`checkpoints/init/plantflow_encoder.ckpt`)에서 BC 6만 스텝, 폐루프 SNU strict로 체크포인트 선택 | sim_v12 BC |
+| `bc_go` | go 신호(행동 3차원) 추가, BC 1.5만 스텝 | sim_v13 BC |
+| `dagger` | DAgger 1~3라운드: 정책이 minisim을 주행하고 GPU planner가 (a, κ, go)를 라벨링, 1·2라운드 뒤 BC 미세조정 | dg2 bc_005000 (BC + go + DAgger, 0.662) |
+| `filter` | planner 자신도 실패하는 어려운 학습 장면 목록 (이후 RL·DAgger에서 제외) | analysis_1207/expert_fail_train.json |
+| `rl_pre` | dg2에서 guide RL 150회. 4라운드 DAgger를 운전할 정책일 뿐입니다 (원래는 sim_v13f rl_00150) | – |
+| `rl_guide` | DAgger 4라운드 + BC 2만 스텝(1~4라운드), guide·BC-KL RL 50회 | sim_v13g rl_00050 (+ RL with guide, 0.703) |
+| `overtake` | 멈춘 앞차 장면 8배로 DAgger 5라운드 + BC 1만 스텝(1~5라운드), guide RL 50회 | sim_v13i rl_00050 (+ overtaking, 0.691) |
+| `final` | guide·KL 없이 RL 300회 | **sim_v13h rl_00300 (최종, 0.712)** |
 
-RTX 3090 Ti 한 장 기준: BC 약 2시간, DAgger 라운드당 약 1시간, RL 300회 약 2시간(guide 없음, 회당 22 s).
-체크포인트는 손실이 아니라 held-out 창의 closed-loop strict success로 고릅니다 (`drivesim/rl_early_stop.py`).
+- 원래 계보는 체크포인트의 `args`로 확인할 수 있습니다: `python -c "import torch; print(torch.load('checkpoints/sim_v13h/sim_v13h_rl_00300.pt', weights_only=False)['args'])"`.
+  라운드 당시 실제로 쓴 스크립트는 `tools/rounds/`에 그대로 있습니다.
+- RL은 확률적이라 다시 돌리면 보고서 값 근처에 오지만 같지는 않습니다. 체크포인트는 손실이 아니라 held-out 창의 폐루프 strict success로 고릅니다 (`drivesim/rl_early_stop.py`, `drivesim/eval_compare.py`).
+- PlanT-Flow 인코더 자체를 다시 학습하려면 PlanT 2.0 데이터로 `run_experiment.sh`(PlanT/lit_train.py, model=PlanTFlow, 30 epoch)를 돌립니다.
+- 한 장(RTX 3090 Ti) 기준 시간: BC 6만 스텝 약 2시간, DAgger 라운드당 약 1시간, RL 회당 22 s(guide 없음) / 45 s(guide 있음).

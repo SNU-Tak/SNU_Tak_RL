@@ -25,6 +25,7 @@ SNU 관악 캠퍼스(윗공대–아랫공대) 로보택시의 주행 정책을 
 | `drivesim/sampling_gpu.py`, `dagger_minisim.py`, `expert_guide.py` | GPU로 옮긴 sampling planner, DAgger 수집, RL expert guide |
 | `drivesim/render_compare.py`, `tools/recviz/` | 정책 비교 영상·GIF / CARLA 평가 기록의 top-view 영상 |
 | `tools/setup_env.sh`, `tools/smoke_test.sh`, `tools/get_planner.sh` | 환경 설치 / 설치 점검 / sampling planner 저장소 받기 |
+| `tools/build_dataset.sh`, `tools/train_pipeline.sh` | 학습 데이터 만들기 / 최종 정책까지 처음부터 학습 ([REPRODUCE.md](REPRODUCE.md) 3절) |
 | `tools/repro/` | 보고서 재현 ([REPRODUCE.md](REPRODUCE.md)) |
 | `tools/rounds/` | 라운드별 실제 학습 명령 (DAgger, sim_v13 f/g/h/i) |
 | `checkpoints/`, `docs/HANDOFF_sim_v13h.md` | 인수인계한 체크포인트(git LFS)와 최종본 설명. 이전 후보는 `docs/history/` |
@@ -34,6 +35,13 @@ SNU 관악 캠퍼스(윗공대–아랫공대) 로보택시의 주행 정책을 
 | `reports/training/` | 라운드별 결과와 분석 (`ITERATION_LOG.md`, `ROUND7_RESULTS.md`) |
 | `README_PlanT2.md` | PlanT 2.0 원본 README (CARLA 평가, PlanT 학습, 데이터 수집) |
 | `ASSETS.md` | git에 없는 데이터·체크포인트의 Drive 링크 |
+
+## 데이터와 체크포인트
+- **git LFS로 함께 받는 것** (`git lfs pull`, `tools/setup_env.sh`가 대신 함): 최종 정책과 보고서 단계별 체크포인트(`checkpoints/`),
+  BC 시작용 PlanT-Flow 인코더(`checkpoints/init/plantflow_encoder.ckpt`), 평가 창 4,457개와 학습 창 샘플 1,500개(`data/repro/`).
+- **직접 만드는 것:** 학습 데이터 `datasets/sim_v12h`. PlanT 2.0 공개 데이터는 Hugging Face에서 받고, 캠퍼스 데이터는 CARLA로 수집합니다:
+  `tools/build_dataset.sh` ([REPRODUCE.md](REPRODUCE.md) 3.1).
+- 이전 라운드(sim_v3 ~ v10)의 데이터와 체크포인트는 [ASSETS.md](ASSETS.md)의 Drive 링크에 있습니다 (참고용).
 
 ## 설치 (Ubuntu, Python 3.10, CUDA GPU)
 필요한 것: conda(Miniconda), `git-lfs`, 인터넷. 한 번에 설치하고 점검까지 합니다.
@@ -68,7 +76,8 @@ conda activate plant2
 tools/smoke_test.sh                          # 설치 점검 (CPU, 약 1분)
 tools/repro/reproduce.sh                     # 보고서 표와 GIF 재현 (GPU 1장, 약 35분) -> results/repro/
 ```
-- 학습을 처음부터 다시 하는 방법(BC → DAgger → RL)과 라운드별 명령은 [REPRODUCE.md](REPRODUCE.md) 3절에 있습니다.
+- 처음부터 학습: `tools/build_dataset.sh`로 데이터를 만들고 `tools/train_pipeline.sh` (GPU 1장, 약 15시간).
+  데이터 없이 먼저 점검하려면 `QUICK=1 tools/train_pipeline.sh` (CPU, 약 45분). 자세한 내용은 [REPRODUCE.md](REPRODUCE.md) 3절.
 - 결정 하나만 시각화: `cd drivesim && python render_compare.py --data ../datasets/sim_v12h_eval --ckpt Final=../checkpoints/sim_v13h/sim_v13h_rl_00300.pt --pick any --n 1 --max-windows 16 --english --gif --out ../runs/videos`
 - 측정 환경: RTX 3090 Ti 24 GB, RAM 62 GB.
 
@@ -76,7 +85,7 @@ tools/repro/reproduce.sh                     # 보고서 표와 GIF 재현 (GPU 
 
 ```bash
 cd drivesim
-CUDA_VISIBLE_DEVICES="" python test_plantsim.py ../datasets/sim_v3 ../runs/PlanTFlow_s1_1016_1354/last.ckpt 96   # 자체 점검
+CUDA_VISIBLE_DEVICES="" python test_plantsim.py ../datasets/sim_v3 ../checkpoints/init/plantflow_encoder.ckpt 96   # 자체 점검
 ./run_sim_pipeline.sh my_run                          # BC 6만 스텝 + RL 900회
 SKIP_BC=1 ./run_sim_pipeline.sh sim_v3                # 받은 BC(runs/sim_v3/bc/last.pt)에서 RL만
 DATA=../datasets/sim_v9h SOURCES=plant_snu SNU_BUSES=0 ./run_sim_pipeline.sh sim_v9

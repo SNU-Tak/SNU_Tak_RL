@@ -9,7 +9,7 @@ cd "$(dirname "$0")"
 RUN=${1:-sim_$(date +%m%d_%H%M)}
 OUT=../runs/$RUN
 DATA=${DATA:-../datasets/sim_v3}
-INIT=${INIT:-../runs/PlanTFlow_s1_1016_1354/last.ckpt}
+INIT=${INIT:-../checkpoints/init/plantflow_encoder.ckpt}
 PY=${PY:-python}
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 CAP="systemd-run --user --scope -q -p MemoryMax=${MEM:-30G}"   # host RAM cap (an OOM rebooted this machine once)
